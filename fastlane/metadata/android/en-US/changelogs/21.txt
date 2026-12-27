@@ -1,0 +1,1 @@
+- Speed up recursive search indexing by indexing only folders and video files in Rust

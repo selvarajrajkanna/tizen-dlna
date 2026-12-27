@@ -102,11 +102,12 @@ pub unsafe extern "system" fn Java_org_tizendlna_app_fs_NativeDirScanner_nativeL
 }
 
 /// Recursive zero-stat() directory tree walk via POSIX opendir()/readdir() + dirent.d_type.
-/// Skips dotfiles/dotdirs and restricted Android/data & Android/obb subtrees.
+/// Includes only folders, video files, and subtitle files (for video badge matching),
+/// skipping dotfiles, Android/data & Android/obb, and all other unsupported files in native code.
 ///
 /// Input: null-terminated UTF-8 root directory path as jbyteArray.
 /// Output: packed jbyteArray of entries, each formatted as:
-///   [kind: u8 (1=dir, 2=regular file), utf8_relative_path_bytes..., 0x00]
+///   [kind: u8 (1=dir, 2=video/subtitle file), utf8_relative_path_bytes..., 0x00]
 #[no_mangle]
 pub unsafe extern "system" fn Java_org_tizendlna_app_fs_NativeDirScanner_nativeBuildTree(
     env: *mut JNIEnv,
@@ -186,6 +187,10 @@ pub unsafe extern "system" fn Java_org_tizendlna_app_fs_NativeDirScanner_nativeB
                 continue;
             }
 
+            if d_type == libc::DT_REG && !is_indexed_video_or_sub(name) {
+                continue;
+            }
+
             // Skip Android/data and Android/obb (restricted app-private trees with huge file counts)
             if d_type == libc::DT_DIR
                 && dir_rel.as_slice() == b"Android"
@@ -236,6 +241,46 @@ pub unsafe extern "system" fn Java_org_tizendlna_app_fs_NativeDirScanner_nativeB
         set_region(env, result, 0, len as jsize, out.as_ptr() as *const jbyte);
     }
     result
+}
+
+fn is_indexed_video_or_sub(name: &[u8]) -> bool {
+    let Some(dot) = name.iter().rposition(|&b| b == b'.') else {
+        return false;
+    };
+    if dot == 0 || dot + 1 >= name.len() {
+        return false;
+    }
+    let ext = &name[dot + 1..];
+    if ext.len() > 4 {
+        return false;
+    }
+    let mut lower = [0u8; 4];
+    for (i, &b) in ext.iter().enumerate() {
+        lower[i] = b.to_ascii_lowercase();
+    }
+    matches!(
+        &lower[..ext.len()],
+        b"mkv"
+            | b"mp4"
+            | b"m4v"
+            | b"webm"
+            | b"mov"
+            | b"ts"
+            | b"m2ts"
+            | b"mts"
+            | b"avi"
+            | b"wmv"
+            | b"mpg"
+            | b"mpeg"
+            | b"flv"
+            | b"3gp"
+            | b"srt"
+            | b"smi"
+            | b"vtt"
+            | b"ass"
+            | b"ssa"
+            | b"sub"
+    )
 }
 
 /// Header-only media probe (reads only container headers, never full media payloads).

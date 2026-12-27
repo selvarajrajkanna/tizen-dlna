@@ -1043,9 +1043,10 @@ public final class MainActivity extends Activity {
                     NativeDirScanner.DirEntry d = raw.get(i);
                     boolean isDir = (d.kind == NativeDirScanner.KIND_DIR);
                     TreeNode node = new TreeNode(d.name, isDir);
-                    nodes.add(node);
                     if (node.isSubtitle) {
                         subsByDir.computeIfAbsent(node.parentRel, k -> new ArrayList<>()).add(node.name);
+                    } else if (isDir || node.isVideo) {
+                        nodes.add(node);
                     }
                 }
                 if (gen != treeGen.get()) return;
@@ -1092,11 +1093,12 @@ public final class MainActivity extends Activity {
                     continue;
                 }
                 String childRel = dirRel.isEmpty() ? name : (dirRel + "/" + name);
-                out.add(new NativeDirScanner.DirEntry(
-                        childRel, isDir ? NativeDirScanner.KIND_DIR : NativeDirScanner.KIND_FILE));
                 if (isDir) {
+                    out.add(new NativeDirScanner.DirEntry(childRel, NativeDirScanner.KIND_DIR));
                     stack.push(child);
                     relStack.push(childRel);
+                } else if (MediaItem.isVideoFile(name) || MediaItem.isSubtitleFile(name)) {
+                    out.add(new NativeDirScanner.DirEntry(childRel, NativeDirScanner.KIND_FILE));
                 }
             }
         }
@@ -1150,7 +1152,7 @@ public final class MainActivity extends Activity {
                     }
                     File f = new File(storageRoot, node.relPath);
                     MediaItem item = null;
-                    if (node.isPlayable) {
+                    if (node.isVideo) {
                         MediaItem.SubtitleIndex subIdx = subIndexCache.get(node.parentRel);
                         if (subIdx == null && subsByDir != null) {
                             List<String> dirSubs = subsByDir.get(node.parentRel);
@@ -1660,7 +1662,7 @@ public final class MainActivity extends Activity {
         final String extLower;
         final String hdrLower;
         final boolean isDirectory;
-        final boolean isPlayable;
+        final boolean isVideo;
         final boolean isSubtitle;
 
         TreeNode(String relPath, boolean isDirectory) {
@@ -1672,10 +1674,9 @@ public final class MainActivity extends Activity {
             this.nameLower = this.name.toLowerCase(Locale.ROOT);
             this.isDirectory = isDirectory;
             this.extLower = isDirectory ? "" : MediaItem.extensionOf(this.nameLower);
-            this.isPlayable = !isDirectory && MediaItem.isPlayableMediaName(this.name);
+            this.isVideo = !isDirectory && MediaItem.isVideoFile(this.name);
             this.isSubtitle = !isDirectory && MediaItem.isSubtitleFile(this.name);
-            this.hdrLower = (this.isPlayable && !MediaItem.isAudioFile(this.name))
-                    ? FileEntry.inferHdrFromNameLower(this.nameLower) : "";
+            this.hdrLower = this.isVideo ? FileEntry.inferHdrFromNameLower(this.nameLower) : "";
         }
     }
 
