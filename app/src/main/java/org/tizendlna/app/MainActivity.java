@@ -10,6 +10,7 @@ import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -27,7 +28,13 @@ import android.system.Os;
 import android.system.OsConstants;
 import android.system.StructStat;
 import android.text.Editable;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.text.style.BackgroundColorSpan;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -148,7 +155,10 @@ public final class MainActivity extends Activity {
     private final List<FileEntry> allEntries = new ArrayList<>();
     private final List<FileEntry> entries = new ArrayList<>();
     private String searchQuery = "";
+    private String[] activeSearchTokens;
     private int sortMode = SORT_NAME_ASC;
+    private int highlightBgColor;
+    private int highlightFgColor;
     private final Runnable filterDebounceRunnable = () -> applyFilterAndSort(true);
     private FileAdapter fileAdapter;
 
@@ -297,6 +307,8 @@ public final class MainActivity extends Activity {
         btnClearSearch = findViewById(R.id.btn_clear_search);
         btnSort = findViewById(R.id.btn_sort);
         folderProgress = findViewById(R.id.folder_progress);
+        highlightBgColor = getColor(R.color.m3_primary_container);
+        highlightFgColor = getColor(R.color.m3_on_primary_container);
         tvEmpty = findViewById(R.id.tv_empty);
         fileList = findViewById(R.id.file_list);
         nowPlayingBar = findViewById(R.id.now_playing_bar);
@@ -970,6 +982,7 @@ public final class MainActivity extends Activity {
     private void applyFilterAndSort(boolean resetScroll) {
         String q = searchQuery.toLowerCase(Locale.ROOT);
         String[] tokens = q.isEmpty() ? null : q.split("\\s+");
+        activeSearchTokens = tokens;
 
         List<FileEntry> filtered = new ArrayList<>(allEntries.size());
         if (tokens == null) {
@@ -1548,7 +1561,16 @@ public final class MainActivity extends Activity {
             }
 
             FileEntry entry = entries.get(position);
-            vh.title.setText(entry.file.getName());
+            String[] tokens = activeSearchTokens;
+            if (tokens != null && tokens.length > 0) {
+                vh.title.setMaxLines(Integer.MAX_VALUE);
+                vh.title.setEllipsize(null);
+                vh.title.setText(buildHighlightedTitle(entry.file.getName(), entry.nameLower, tokens));
+            } else {
+                vh.title.setMaxLines(1);
+                vh.title.setEllipsize(TextUtils.TruncateAt.END);
+                vh.title.setText(entry.file.getName());
+            }
 
             if (entry.isDirectory) {
                 vh.icon.setImageResource(R.drawable.ic_folder);
@@ -1598,6 +1620,27 @@ public final class MainActivity extends Activity {
             }
             return convertView;
         }
+    }
+
+    private CharSequence buildHighlightedTitle(String rawName, String nameLower, String[] tokens) {
+        int rawLen = rawName.length();
+        SpannableString span = null;
+        for (String tok : tokens) {
+            if (tok == null || tok.isEmpty()) continue;
+            int tokLen = tok.length();
+            int idx = nameLower.indexOf(tok);
+            while (idx >= 0 && idx < rawLen) {
+                int end = Math.min(rawLen, idx + tokLen);
+                if (span == null) {
+                    span = new SpannableString(rawName);
+                }
+                span.setSpan(new BackgroundColorSpan(highlightBgColor), idx, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                span.setSpan(new ForegroundColorSpan(highlightFgColor), idx, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                span.setSpan(new StyleSpan(Typeface.BOLD), idx, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                idx = nameLower.indexOf(tok, idx + tokLen);
+            }
+        }
+        return span != null ? span : rawName;
     }
 
     private static final class ViewHolder {

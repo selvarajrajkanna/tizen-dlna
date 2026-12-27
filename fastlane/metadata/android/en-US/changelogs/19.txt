@@ -1,0 +1,1 @@
+- Show full multi-line filenames during search with highlighted case-insensitive partial matches

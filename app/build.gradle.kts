@@ -10,8 +10,8 @@ android {
         applicationId = "org.tizendlna.app"
         minSdk = 29
         targetSdk = 37
-        versionCode = 18
-        versionName = "2.2.0"
+        versionCode = 19
+        versionName = "2.3.0"
 
         // Strictly 64-bit ARM64 (Snapdragon 7+ Gen 3 / ARMv9-A Cortex-X4/A720/A520)
         ndk {
