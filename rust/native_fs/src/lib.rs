@@ -157,7 +157,9 @@ pub unsafe extern "system" fn Java_org_tizendlna_app_fs_NativeDirScanner_nativeP
         return ptr::null_mut();
     };
 
-    let mut out = Vec::with_capacity(32 + info.video_codec.len() + info.audio_codec.len());
+    let mut out = Vec::with_capacity(
+        34 + info.video_codec.len() + info.audio_codec.len() + info.hdr_format.len(),
+    );
     out.extend_from_slice(&info.size_bytes.to_be_bytes());
     out.extend_from_slice(&info.duration_ms.to_be_bytes());
     out.extend_from_slice(&info.width.to_be_bytes());
@@ -165,6 +167,8 @@ pub unsafe extern "system" fn Java_org_tizendlna_app_fs_NativeDirScanner_nativeP
     out.extend_from_slice(info.video_codec.as_bytes());
     out.push(0u8);
     out.extend_from_slice(info.audio_codec.as_bytes());
+    out.push(0u8);
+    out.extend_from_slice(info.hdr_format.as_bytes());
     out.push(0u8);
 
     let result = new_byte_array(env, out.len() as jsize);

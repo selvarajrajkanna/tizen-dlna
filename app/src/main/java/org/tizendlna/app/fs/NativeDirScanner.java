@@ -48,14 +48,24 @@ public final class NativeDirScanner {
         public final int height;
         public final String videoCodec;
         public final String audioCodec;
+        public final String hdrFormat;
 
-        MediaProbe(long sizeBytes, long durationMs, int width, int height, String videoCodec, String audioCodec) {
+        MediaProbe(
+                long sizeBytes,
+                long durationMs,
+                int width,
+                int height,
+                String videoCodec,
+                String audioCodec,
+                String hdrFormat
+        ) {
             this.sizeBytes = sizeBytes;
             this.durationMs = durationMs;
             this.width = width;
             this.height = height;
             this.videoCodec = videoCodec != null ? videoCodec : "";
             this.audioCodec = audioCodec != null ? audioCodec : "";
+            this.hdrFormat = hdrFormat != null ? hdrFormat : "";
         }
 
         public String resolutionLabel() {
@@ -137,8 +147,14 @@ public final class NativeDirScanner {
         while (pos < packed.length && packed[pos] != 0) pos++;
         String aCodec = (pos > aStart)
                 ? new String(packed, aStart, pos - aStart, StandardCharsets.UTF_8) : "";
+        if (pos < packed.length) pos++; // skip NUL
 
-        return new MediaProbe(sizeBytes, durationMs, width, height, vCodec, aCodec);
+        int hStart = pos;
+        while (pos < packed.length && packed[pos] != 0) pos++;
+        String hdrFormat = (pos > hStart)
+                ? new String(packed, hStart, pos - hStart, StandardCharsets.UTF_8) : "";
+
+        return new MediaProbe(sizeBytes, durationMs, width, height, vCodec, aCodec, hdrFormat);
     }
 
     private static long readLongBe(byte[] b, int off) {

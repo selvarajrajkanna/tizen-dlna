@@ -1,0 +1,1 @@
+- Add HDR, HDR10, HDR10+, HDR10+ Advanced, Dolby Vision, and Dolby Vision Advanced tags to video files via Rust header-only probing

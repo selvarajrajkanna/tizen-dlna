@@ -1264,6 +1264,7 @@ public final class MainActivity extends Activity {
             if (entry.isDirectory) {
                 vh.icon.setImageResource(R.drawable.ic_folder);
                 vh.meta.setText("Folder");
+                vh.hdrBadge.setVisibility(View.GONE);
                 vh.subBadge.setVisibility(View.GONE);
                 convertView.setAlpha(1.0f);
             } else if (entry.mediaItem != null) {
@@ -1277,6 +1278,12 @@ public final class MainActivity extends Activity {
                     if (!entry.statRequested) {
                         requestLazyStat(entry);
                     }
+                }
+                if (!item.isAudio && entry.probe != null && !entry.probe.hdrFormat.isEmpty()) {
+                    vh.hdrBadge.setVisibility(View.VISIBLE);
+                    vh.hdrBadge.setText(entry.probe.hdrFormat);
+                } else {
+                    vh.hdrBadge.setVisibility(View.GONE);
                 }
                 if (item.hasSubtitle()) {
                     vh.subBadge.setVisibility(View.VISIBLE);
@@ -1296,6 +1303,7 @@ public final class MainActivity extends Activity {
                         requestLazyStat(entry);
                     }
                 }
+                vh.hdrBadge.setVisibility(View.GONE);
                 vh.subBadge.setVisibility(View.GONE);
                 convertView.setAlpha(0.42f);
             }
@@ -1307,12 +1315,14 @@ public final class MainActivity extends Activity {
         final ImageView icon;
         final TextView title;
         final TextView meta;
+        final TextView hdrBadge;
         final TextView subBadge;
 
         ViewHolder(View root) {
             icon = root.findViewById(R.id.item_icon);
             title = root.findViewById(R.id.item_title);
             meta = root.findViewById(R.id.item_meta);
+            hdrBadge = root.findViewById(R.id.item_hdr_badge);
             subBadge = root.findViewById(R.id.item_sub_badge);
         }
     }

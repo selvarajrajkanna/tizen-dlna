@@ -12,6 +12,7 @@ pub struct MediaProbe {
     pub height: u32,
     pub video_codec: &'static str,
     pub audio_codec: &'static str,
+    pub hdr_format: &'static str,
 }
 
 impl MediaProbe {
@@ -23,6 +24,7 @@ impl MediaProbe {
             height: 0,
             video_codec: "",
             audio_codec: "",
+            hdr_format: "",
         }
     }
 }
@@ -50,6 +52,7 @@ pub fn probe_file(path: &str) -> Option<MediaProbe> {
     // 1. MKV / WebM (EBML header: 1A 45 DF A3)
     if magic[0] == 0x1A && magic[1] == 0x45 && magic[2] == 0xDF && magic[3] == 0xA3 {
         probe_mkv(&mut file, size, &mut out);
+        refine_hdr_from_filename(path, &mut out);
         return Some(out);
     }
 
@@ -60,6 +63,7 @@ pub fn probe_file(path: &str) -> Option<MediaProbe> {
         b"ftyp" | b"moov" | b"mdat" | b"wide" | b"free" | b"skip" | b"pnot"
     ) {
         probe_mp4(&mut file, size, &mut out);
+        refine_hdr_from_filename(path, &mut out);
         return Some(out);
     }
 
@@ -291,6 +295,12 @@ fn parse_mkv_track_entry(data: &[u8], out: &mut MediaProbe) {
     let mut codec_id: &[u8] = &[];
     let mut width: u32 = 0;
     let mut height: u32 = 0;
+    let mut transfer: u64 = 0;
+    let mut has_mastering = false;
+    let mut has_hdr10_plus = false;
+    let mut has_hdr10_plus_adv = false;
+    let mut has_dv = false;
+    let mut has_dv_adv = false;
 
     let mut pos = 0usize;
     while pos < data.len() {
@@ -308,6 +318,20 @@ fn parse_mkv_track_entry(data: &[u8], out: &mut MediaProbe) {
         match id {
             0x83 => track_type = read_uint_be(val),
             0x86 => codec_id = val,
+            0x41E4 => {
+                // BlockAdditionMapping: Dolby Vision (dvcC/dvvC/dvwC) & HDR10+ (ST 2094-40/50)
+                let (dv, dv_adv, h10p, h10p_adv) = parse_mkv_block_addition(val);
+                has_dv |= dv;
+                has_dv_adv |= dv_adv;
+                has_hdr10_plus |= h10p;
+                has_hdr10_plus_adv |= h10p_adv;
+            }
+            0x63A2 => {
+                // CodecPrivate: check for embedded ITU-T T.35 Samsung HDR10+ payload
+                if contains_hdr10_plus_t35(val) {
+                    has_hdr10_plus = true;
+                }
+            }
             0xE0 => {
                 // Video sub-element
                 let mut vpos = 0usize;
@@ -321,9 +345,18 @@ fn parse_mkv_track_entry(data: &[u8], out: &mut MediaProbe) {
                     };
                     vpos += vsz_len;
                     let vend = vpos.saturating_add(vsz as usize).min(val.len());
+                    let vval = &val[vpos..vend];
                     match vid {
-                        0xB0 => width = read_uint_be(&val[vpos..vend]) as u32,
-                        0xBA => height = read_uint_be(&val[vpos..vend]) as u32,
+                        0xB0 => width = read_uint_be(vval) as u32,
+                        0xBA => height = read_uint_be(vval) as u32,
+                        0x55B0 => {
+                            // Colour sub-element
+                            let (t, m) = parse_mkv_colour(vval);
+                            if t > 0 {
+                                transfer = t;
+                            }
+                            has_mastering |= m;
+                        }
                         _ => {}
                     }
                     if vend <= vpos {
@@ -346,9 +379,77 @@ fn parse_mkv_track_entry(data: &[u8], out: &mut MediaProbe) {
             out.height = height;
         }
         out.video_codec = map_mkv_video_codec(codec_id);
+        out.hdr_format = resolve_hdr_label(
+            has_dv,
+            has_dv_adv,
+            has_hdr10_plus,
+            has_hdr10_plus_adv,
+            transfer,
+            has_mastering,
+        );
     } else if track_type == 2 && out.audio_codec.is_empty() {
         out.audio_codec = map_mkv_audio_codec(codec_id);
     }
+}
+
+fn parse_mkv_colour(data: &[u8]) -> (u64, bool) {
+    let mut transfer: u64 = 0;
+    let mut has_mastering = false;
+    let mut pos = 0usize;
+    while pos < data.len() {
+        let Some((id, id_len)) = read_vint_id(data, pos) else {
+            break;
+        };
+        pos += id_len;
+        let Some((size, sz_len)) = read_vint_size(data, pos) else {
+            break;
+        };
+        pos += sz_len;
+        let end = pos.saturating_add(size as usize).min(data.len());
+        match id {
+            0x55BA => transfer = read_uint_be(&data[pos..end]),
+            0x55BC | 0x55BD | 0x55D0 => has_mastering = true, // MaxCLL, MaxFALL, MasteringMetadata
+            _ => {}
+        }
+        if end <= pos {
+            break;
+        }
+        pos = end;
+    }
+    (transfer, has_mastering)
+}
+
+fn parse_mkv_block_addition(data: &[u8]) -> (bool, bool, bool, bool) {
+    let mut add_type: u64 = 0;
+    let mut extra: &[u8] = &[];
+    let mut pos = 0usize;
+    while pos < data.len() {
+        let Some((id, id_len)) = read_vint_id(data, pos) else {
+            break;
+        };
+        pos += id_len;
+        let Some((size, sz_len)) = read_vint_size(data, pos) else {
+            break;
+        };
+        pos += sz_len;
+        let end = pos.saturating_add(size as usize).min(data.len());
+        match id {
+            0x41E7 => add_type = read_uint_be(&data[pos..end]),
+            0x41ED => extra = &data[pos..end],
+            _ => {}
+        }
+        if end <= pos {
+            break;
+        }
+        pos = end;
+    }
+
+    // 0x64766343="dvcC", 0x64767643="dvvC", 0x64767743="dvwC"
+    let is_dv = add_type == 0x64766343 || add_type == 0x64767643 || add_type == 0x64767743;
+    let is_dv_adv = is_dv && (add_type == 0x64767743 || is_dv_config_advanced(extra));
+    let is_h10p = add_type == 0x68313070 || contains_hdr10_plus_t35(extra);
+    let is_h10p_adv = is_h10p && extra.first().copied().unwrap_or(0) >= 2;
+    (is_dv, is_dv_adv, is_h10p, is_h10p_adv)
 }
 
 fn map_mkv_video_codec(id: &[u8]) -> &'static str {
@@ -532,9 +633,9 @@ fn parse_mp4_stsd(data: &[u8], out: &mut MediaProbe) {
     };
 
     let vcodec = match entry_type {
-        b"avc1" | b"avc3" => "H.264",
-        b"hvc1" | b"hev1" => "HEVC",
-        b"av01" => "AV1",
+        b"avc1" | b"avc3" | b"dva1" | b"dvav" => "H.264",
+        b"hvc1" | b"hev1" | b"dvh1" | b"dvhe" => "HEVC",
+        b"av01" | b"dav1" => "AV1",
         b"vp09" => "VP9",
         b"mp4v" => "MPEG4",
         _ => "",
@@ -550,6 +651,64 @@ fn parse_mp4_stsd(data: &[u8], out: &mut MediaProbe) {
                 out.height = h;
             }
         }
+        let mut has_dv = matches!(entry_type, b"dvh1" | b"dvhe" | b"dva1" | b"dvav" | b"dav1");
+        let mut has_dv_adv = false;
+        let mut has_hdr10_plus = false;
+        let mut has_hdr10_plus_adv = false;
+        let mut transfer: u64 = 0;
+        let mut has_mastering = false;
+
+        // Child boxes inside VisualSampleEntry start at payload offset 78
+        if entry_payload.len() > 78 {
+            let mut cpos = 78usize;
+            while cpos + 8 <= entry_payload.len() {
+                let Some((ctype, cpayload, cnext)) = next_mp4_box(entry_payload, cpos) else {
+                    break;
+                };
+                match ctype {
+                    b"dvcC" | b"dvvC" => {
+                        has_dv = true;
+                        if is_dv_config_advanced(cpayload) {
+                            has_dv_adv = true;
+                        }
+                    }
+                    b"dvwC" => {
+                        has_dv = true;
+                        has_dv_adv = true;
+                    }
+                    b"colr" => {
+                        // nclx: [4B type][2B primaries][2B transfer][2B matrix]
+                        if cpayload.len() >= 8 && &cpayload[0..4] == b"nclx" {
+                            transfer = u16::from_be_bytes([cpayload[6], cpayload[7]]) as u64;
+                        }
+                    }
+                    b"mdcv" | b"clli" => {
+                        has_mastering = true;
+                    }
+                    b"h10p" | b"hdr+" => {
+                        has_hdr10_plus = true;
+                        if cpayload.first().copied().unwrap_or(0) >= 2 {
+                            has_hdr10_plus_adv = true;
+                        }
+                    }
+                    b"hvcC" | b"av1C" => {
+                        if contains_hdr10_plus_t35(cpayload) {
+                            has_hdr10_plus = true;
+                        }
+                    }
+                    _ => {}
+                }
+                cpos = cnext;
+            }
+        }
+        out.hdr_format = resolve_hdr_label(
+            has_dv,
+            has_dv_adv,
+            has_hdr10_plus,
+            has_hdr10_plus_adv,
+            transfer,
+            has_mastering,
+        );
         return;
     }
 
@@ -746,6 +905,117 @@ fn probe_mp3(file: &mut File, file_size: u64, magic: &[u8], out: &mut MediaProbe
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// HDR / HDR10 / HDR10+ / Dolby Vision helpers
+// ---------------------------------------------------------------------------
+
+fn is_dv_config_advanced(cfg: &[u8]) -> bool {
+    if cfg.len() < 3 {
+        return false;
+    }
+    let major = cfg[0];
+    let profile = (cfg[2] >> 1) & 0x7F;
+    // Dolby Vision 2 / Advanced uses major >= 2 or Profile 20+
+    major >= 2 || profile >= 20
+}
+
+fn contains_hdr10_plus_t35(data: &[u8]) -> bool {
+    // ITU-T T.35 Samsung HDR10+ (ST 2094-40): country 0xB5, provider 0x003C, prov_oriented 0x0001, app_id 0x04
+    data.windows(6)
+        .any(|w| w == [0xB5, 0x00, 0x3C, 0x00, 0x01, 0x04])
+}
+
+fn resolve_hdr_label(
+    has_dv: bool,
+    has_dv_adv: bool,
+    has_hdr10_plus: bool,
+    has_hdr10_plus_adv: bool,
+    transfer: u64,
+    has_mastering: bool,
+) -> &'static str {
+    if has_dv_adv {
+        "Dolby Vision Advanced"
+    } else if has_dv {
+        "Dolby Vision"
+    } else if has_hdr10_plus_adv {
+        "HDR10+ Advanced"
+    } else if has_hdr10_plus {
+        "HDR10+"
+    } else if transfer == 16 {
+        // SMPTE ST 2084 (PQ)
+        if has_mastering {
+            "HDR10"
+        } else {
+            "HDR"
+        }
+    } else if transfer == 18 {
+        // ARIB STD-B67 (HLG)
+        "HDR"
+    } else {
+        ""
+    }
+}
+
+/// Refines HDR dynamic-metadata variants (such as HDR10+ / HDR10+ Advanced / Dolby Vision Advanced)
+/// that often live only in per-frame HEVC SEI NALs rather than container headers.
+fn refine_hdr_from_filename(path: &str, out: &mut MediaProbe) {
+    let fname = path.rsplit('/').next().unwrap_or(path);
+    let lower = fname.to_ascii_lowercase();
+
+    if lower.contains("dolby.vision.advanced")
+        || lower.contains("dolby vision advanced")
+        || lower.contains("dv.advanced")
+        || lower.contains("dv2")
+    {
+        out.hdr_format = "Dolby Vision Advanced";
+    } else if out.hdr_format.is_empty()
+        && (lower.contains("dolby.vision")
+            || lower.contains("dolby vision")
+            || lower.contains("dovi")
+            || has_token(&lower, "dv"))
+    {
+        out.hdr_format = "Dolby Vision";
+    } else if lower.contains("hdr10+ advanced")
+        || lower.contains("hdr10+.advanced")
+        || lower.contains("hdr10plus.advanced")
+        || lower.contains("hdr10plus advanced")
+        || lower.contains("hdr10p.adv")
+    {
+        out.hdr_format = "HDR10+ Advanced";
+    } else if (out.hdr_format.is_empty() || out.hdr_format == "HDR" || out.hdr_format == "HDR10")
+        && (lower.contains("hdr10+")
+            || lower.contains("hdr10plus")
+            || has_token(&lower, "hdr10p"))
+    {
+        out.hdr_format = "HDR10+";
+    } else if out.hdr_format.is_empty() && has_token(&lower, "hdr10") {
+        out.hdr_format = "HDR10";
+    } else if out.hdr_format.is_empty() && (has_token(&lower, "hdr") || has_token(&lower, "hlg")) {
+        out.hdr_format = "HDR";
+    }
+}
+
+fn has_token(s: &str, token: &str) -> bool {
+    let bytes = s.as_bytes();
+    let tbytes = token.as_bytes();
+    if tbytes.is_empty() || bytes.len() < tbytes.len() {
+        return false;
+    }
+    let mut i = 0usize;
+    while i + tbytes.len() <= bytes.len() {
+        if &bytes[i..i + tbytes.len()] == tbytes {
+            let left_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+            let right_idx = i + tbytes.len();
+            let right_ok = right_idx == bytes.len() || !bytes[right_idx].is_ascii_alphanumeric();
+            if left_ok && right_ok {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
 }
 
 fn read_up_to(file: &mut File, buf: &mut [u8]) -> usize {

@@ -46,12 +46,30 @@
     </LinearLayout>
 
     <TextView
+        android:id="@+id/item_hdr_badge"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="8dp"
+        android:background="@drawable/bg_hdr_badge"
+        android:fontFamily="sans-serif-medium"
+        android:maxLines="1"
+        android:paddingStart="7dp"
+        android:paddingTop="3dp"
+        android:paddingEnd="7dp"
+        android:paddingBottom="3dp"
+        android:text="HDR10"
+        android:textColor="@color/m3_on_primary_container"
+        android:textSize="10sp"
+        android:visibility="gone" />
+
+    <TextView
         android:id="@+id/item_sub_badge"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginStart="10dp"
+        android:layout_marginStart="6dp"
         android:background="@drawable/bg_sub_badge"
         android:fontFamily="sans-serif-medium"
+        android:maxLines="1"
         android:paddingStart="8dp"
         android:paddingTop="3dp"
         android:paddingEnd="8dp"
