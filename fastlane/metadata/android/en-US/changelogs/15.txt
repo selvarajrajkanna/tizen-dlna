@@ -1,0 +1,1 @@
+- Update app icons to Material 3 Expressive rounded tonal style

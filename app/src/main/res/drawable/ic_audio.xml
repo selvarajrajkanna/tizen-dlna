@@ -1,10 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="24dp"
-    android:height="24dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
+    android:width="40dp"
+    android:height="40dp"
+    android:viewportWidth="40"
+    android:viewportHeight="40">
+    <!-- Material 3 Expressive soft-rounded tonal container -->
     <path
-        android:fillColor="@color/m3_on_secondary_container"
-        android:pathData="M12,3v10.55c-0.59,-0.34 -1.27,-0.55 -2,-0.55 -2.21,0 -4,1.79 -4,4s1.79,4 4,4 4,-1.79 4,-4V7h4V3h-6z" />
+        android:fillColor="@color/m3_secondary_container"
+        android:pathData="M14,2h12c6.63,0 12,5.37 12,12v12c0,6.63 -5.37,12 -12,12H14C7.37,38 2,32.63 2,26V14C2,7.37 7.37,2 14,2z" />
+    <!-- Material Symbols Rounded: music_note (centered 24dp glyph at +8,+8) -->
+    <group
+        android:translateX="8"
+        android:translateY="8">
+        <path
+            android:fillColor="@color/m3_on_secondary_container"
+            android:pathData="M10,21c-1.1,0 -2.04,-0.39 -2.83,-1.17C6.39,19.04 6,18.1 6,17s0.39,-2.04 1.17,-2.83C7.96,13.39 8.9,13 10,13c0.38,0 0.74,0.05 1.08,0.14c0.33,0.09 0.64,0.23 0.92,0.41V5c0,-0.55 0.2,-1.02 0.59,-1.41C12.98,3.2 13.45,3 14,3h3c0.55,0 1.02,0.2 1.41,0.59C18.8,3.98 19,4.45 19,5s-0.2,1.02 -0.59,1.41C18.02,6.8 17.55,7 17,7h-3v10c0,1.1 -0.39,2.04 -1.17,2.83C12.04,20.61 11.1,21 10,21z" />
+    </group>
 </vector>

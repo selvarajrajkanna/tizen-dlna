@@ -1,10 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="22dp"
-    android:height="22dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
+    android:width="32dp"
+    android:height="32dp"
+    android:viewportWidth="32"
+    android:viewportHeight="32">
+    <!-- Material 3 Expressive tonal circular icon button backdrop -->
     <path
-        android:fillColor="@color/m3_on_surface"
-        android:pathData="M4,12l1.41,1.41L11,7.83V20h2V7.83l5.58,5.59L20,12l-8,-8 -8,8z" />
+        android:fillColor="@color/m3_surface_container_high"
+        android:pathData="M16,1C24.28,1 31,7.72 31,16S24.28,31 16,31S1,24.28 1,16S7.72,1 16,1z" />
+    <!-- Material Symbols Rounded: arrow_upward -->
+    <path
+        android:pathData="M16,22V10M11,15l5,-5l5,5"
+        android:strokeColor="@color/m3_on_surface"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.2" />
 </vector>

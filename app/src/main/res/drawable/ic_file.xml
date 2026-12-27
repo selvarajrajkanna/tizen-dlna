@@ -1,10 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="24dp"
-    android:height="24dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
+    android:width="40dp"
+    android:height="40dp"
+    android:viewportWidth="40"
+    android:viewportHeight="40">
+    <!-- Subtle surface-container rounded badge for non-selectable files -->
     <path
-        android:fillColor="@color/m3_on_surface_variant"
-        android:pathData="M14,2H6c-1.1,0 -2,0.9 -2,2v16c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2V8l-6,-6zm2,16H8v-2h8v2zm0,-4H8v-2h8v2zm-3,-5V3.5L18.5,9H13z" />
+        android:fillColor="@color/m3_surface_container_high"
+        android:pathData="M14,2h12c6.63,0 12,5.37 12,12v12c0,6.63 -5.37,12 -12,12H14C7.37,38 2,32.63 2,26V14C2,7.37 7.37,2 14,2z" />
+    <!-- Material Symbols Rounded: description (centered 24dp glyph at +8,+8) -->
+    <group
+        android:translateX="8"
+        android:translateY="8">
+        <path
+            android:fillColor="@color/m3_on_surface_variant"
+            android:pathData="M6,22c-0.55,0 -1.02,-0.2 -1.41,-0.59C4.2,21.02 4,20.55 4,20V4c0,-0.55 0.2,-1.02 0.59,-1.41C4.98,2.2 5.45,2 6,2h7.17c0.27,0 0.52,0.05 0.76,0.15c0.24,0.1 0.46,0.24 0.65,0.44l4.83,4.83c0.19,0.19 0.34,0.41 0.44,0.65C19.95,8.31 20,8.56 20,8.83V20c0,0.55 -0.2,1.02 -0.59,1.41C19.02,21.8 18.55,22 18,22H6zM13,8c0,0.55 0.45,1 1,1h4l-5,-5V8zM8.5,17h7c0.41,0 0.75,-0.34 0.75,-0.75S15.91,15.5 15.5,15.5h-7C8.09,15.5 7.75,15.84 7.75,16.25S8.09,17 8.5,17zM8.5,13.5h7c0.41,0 0.75,-0.34 0.75,-0.75S15.91,12 15.5,12h-7C8.09,12 7.75,12.34 7.75,12.75S8.09,13.5 8.5,13.5z" />
+    </group>
 </vector>
