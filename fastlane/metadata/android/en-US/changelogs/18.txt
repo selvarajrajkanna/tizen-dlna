@@ -1,0 +1,2 @@
+- Add fast in-memory search (filename, folder name, HDR format, and file extension) and sort options (Name A-Z/Z-A, Type/Extension, Size) for folders and files
+- Enable Rust opt-level 3 for ARMv8 NEON auto-vectorization

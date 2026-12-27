@@ -26,12 +26,15 @@ import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.system.StructStat;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.widget.BaseAdapter;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -69,8 +72,30 @@ public final class MainActivity extends Activity {
     private static final String PREFS_NAME = "tizendlna_prefs";
     private static final String KEY_LAST_DIR = "last_dir";
     private static final String KEY_LAST_TV_UDN = "last_tv_udn";
+    private static final String KEY_SORT_MODE = "sort_mode";
     private static final String PERM_ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK";
     private static final long DIR_LOAD_PUBLISH_INTERVAL_MS = 100L;
+
+    private static final int SORT_NAME_ASC = 0;
+    private static final int SORT_NAME_DESC = 1;
+    private static final int SORT_TYPE = 2;
+    private static final int SORT_SIZE_DESC = 3;
+    private static final int SORT_SIZE_ASC = 4;
+
+    private static final String[] SORT_LABELS = {
+            "Name (A → Z)",
+            "Name (Z → A)",
+            "Type / Extension",
+            "Size (Largest first)",
+            "Size (Smallest first)"
+    };
+    private static final String[] SORT_BUTTON_LABELS = {
+            "A–Z ▾",
+            "Z–A ▾",
+            "Type ▾",
+            "Size ↓ ▾",
+            "Size ↑ ▾"
+    };
 
     private SharedPreferences prefs;
     private String preferredTvUdn;
@@ -120,7 +145,11 @@ public final class MainActivity extends Activity {
     private File storageRoot;
     private File currentDir;
     private final AtomicInteger dirLoadGen = new AtomicInteger(0);
+    private final List<FileEntry> allEntries = new ArrayList<>();
     private final List<FileEntry> entries = new ArrayList<>();
+    private String searchQuery = "";
+    private int sortMode = SORT_NAME_ASC;
+    private final Runnable filterDebounceRunnable = () -> applyFilterAndSort(true);
     private FileAdapter fileAdapter;
 
     private MediaItem currentItem;
@@ -139,6 +168,9 @@ public final class MainActivity extends Activity {
     private LinearLayout permissionBanner;
     private ImageButton btnUpDir;
     private TextView tvCurrentPath;
+    private EditText etSearch;
+    private Button btnClearSearch;
+    private Button btnSort;
     private ProgressBar folderProgress;
     private TextView tvEmpty;
     private ListView fileList;
@@ -246,6 +278,7 @@ public final class MainActivity extends Activity {
 
         prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         preferredTvUdn = prefs.getString(KEY_LAST_TV_UDN, null);
+        sortMode = Math.max(0, Math.min(SORT_LABELS.length - 1, prefs.getInt(KEY_SORT_MODE, SORT_NAME_ASC)));
 
         storageRoot = Environment.getExternalStorageDirectory();
         String savedPath = (savedInstanceState != null)
@@ -260,6 +293,9 @@ public final class MainActivity extends Activity {
         permissionBanner = findViewById(R.id.permission_banner);
         btnUpDir = findViewById(R.id.btn_up_dir);
         tvCurrentPath = findViewById(R.id.tv_current_path);
+        etSearch = findViewById(R.id.et_search);
+        btnClearSearch = findViewById(R.id.btn_clear_search);
+        btnSort = findViewById(R.id.btn_sort);
         folderProgress = findViewById(R.id.folder_progress);
         tvEmpty = findViewById(R.id.tv_empty);
         fileList = findViewById(R.id.file_list);
@@ -289,6 +325,30 @@ public final class MainActivity extends Activity {
         findViewById(R.id.btn_grant_files).setOnClickListener(v -> openAllFilesPermission());
         btnUpDir.setOnClickListener(v -> navigateUp());
         findViewById(R.id.btn_home_dir).setOnClickListener(v -> openDirectory(storageRoot));
+        btnSort.setText(SORT_BUTTON_LABELS[sortMode]);
+        btnSort.setOnClickListener(v -> showSortPicker());
+        btnClearSearch.setOnClickListener(v -> etSearch.setText(""));
+        etSearch.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                String q = (s != null) ? s.toString().trim() : "";
+                btnClearSearch.setVisibility(q.isEmpty() ? View.GONE : View.VISIBLE);
+                if (q.equals(searchQuery)) return;
+                searchQuery = q;
+                mainHandler.removeCallbacks(filterDebounceRunnable);
+                if (allEntries.size() > 300) {
+                    mainHandler.postDelayed(filterDebounceRunnable, 80L);
+                } else {
+                    applyFilterAndSort(true);
+                }
+            }
+        });
 
         btnPlayPause.setOnClickListener(v -> togglePlayPause());
         findViewById(R.id.btn_stop).setOnClickListener(v -> stopCasting());
@@ -411,6 +471,7 @@ public final class MainActivity extends Activity {
     protected void onDestroy() {
         mainHandler.removeCallbacks(statusPoller);
         mainHandler.removeCallbacks(visibleSizeRefreshRunnable);
+        mainHandler.removeCallbacks(filterDebounceRunnable);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backCallback instanceof OnBackInvokedCallback) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback((OnBackInvokedCallback) backCallback);
         }
@@ -623,6 +684,14 @@ public final class MainActivity extends Activity {
         folderProgress.setVisibility(View.VISIBLE);
         tvEmpty.setVisibility(View.GONE);
         if (resetScroll) {
+            if (!searchQuery.isEmpty()) {
+                searchQuery = "";
+                mainHandler.removeCallbacks(filterDebounceRunnable);
+                if (etSearch != null && etSearch.length() > 0) {
+                    etSearch.setText("");
+                }
+            }
+            allEntries.clear();
             entries.clear();
             fileAdapter.notifyDataSetChanged();
         }
@@ -729,12 +798,9 @@ public final class MainActivity extends Activity {
                         folderProgress.setIndeterminate(false);
                         folderProgress.setMax(ambiguousTotal);
                         folderProgress.setProgress(0);
-                        entries.clear();
-                        entries.addAll(initialSnapshot);
-                        fileAdapter.notifyDataSetChanged();
-                        if (resetScroll) {
-                            fileList.setSelection(0);
-                        }
+                        allEntries.clear();
+                        allEntries.addAll(initialSnapshot);
+                        applyFilterAndSort(resetScroll);
                     });
                 } else {
                     mainHandler.post(() -> {
@@ -771,12 +837,9 @@ public final class MainActivity extends Activity {
                             mainHandler.post(() -> {
                                 if (gen != dirLoadGen.get() || isDestroyed() || isFinishing()) return;
                                 folderProgress.setProgress(processed);
-                                entries.clear();
-                                entries.addAll(snapshot);
-                                fileAdapter.notifyDataSetChanged();
-                                if (firstBatch && resetScroll) {
-                                    fileList.setSelection(0);
-                                }
+                                allEntries.clear();
+                                allEntries.addAll(snapshot);
+                                applyFilterAndSort(firstBatch && resetScroll);
                             });
                         }
                     }
@@ -797,24 +860,15 @@ public final class MainActivity extends Activity {
 
             mainHandler.post(() -> {
                 if (gen != dirLoadGen.get() || isDestroyed() || isFinishing()) return;
-                entries.clear();
-                entries.addAll(combined);
-                fileAdapter.notifyDataSetChanged();
-                if (needResetScroll) {
-                    fileList.setSelection(0);
-                }
+                allEntries.clear();
+                allEntries.addAll(combined);
                 folderProgress.setVisibility(View.GONE);
-
-                if (entries.isEmpty()) {
-                    tvEmpty.setText(hasAccess
-                            ? "This folder is empty."
-                            : "Grant storage access above to browse folders.");
-                    tvEmpty.setVisibility(View.VISIBLE);
-                } else {
-                    tvEmpty.setVisibility(View.GONE);
-                }
-
                 syncCurrentFolderToDms();
+                if (isSizeSort(sortMode)) {
+                    resolveSizesAndApplySort(gen, needResetScroll);
+                } else {
+                    applyFilterAndSort(needResetScroll);
+                }
             });
         });
     }
@@ -822,6 +876,7 @@ public final class MainActivity extends Activity {
     private void postEmptyDirectory(int gen, boolean hasAccess) {
         mainHandler.post(() -> {
             if (gen != dirLoadGen.get() || isDestroyed() || isFinishing()) return;
+            allEntries.clear();
             entries.clear();
             fileAdapter.notifyDataSetChanged();
             folderProgress.setVisibility(View.GONE);
@@ -831,6 +886,173 @@ public final class MainActivity extends Activity {
             tvEmpty.setVisibility(View.VISIBLE);
             syncCurrentFolderToDms();
         });
+    }
+
+    private static boolean isSizeSort(int mode) {
+        return mode == SORT_SIZE_DESC || mode == SORT_SIZE_ASC;
+    }
+
+    private void showSortPicker() {
+        new AlertDialog.Builder(this)
+                .setTitle("Sort folders & files")
+                .setSingleChoiceItems(SORT_LABELS, sortMode, (dialog, which) -> {
+                    dialog.dismiss();
+                    if (which == sortMode) return;
+                    sortMode = which;
+                    btnSort.setText(SORT_BUTTON_LABELS[sortMode]);
+                    if (prefs != null) {
+                        prefs.edit().putInt(KEY_SORT_MODE, sortMode).apply();
+                    }
+                    if (isSizeSort(sortMode)) {
+                        resolveSizesAndApplySort(dirLoadGen.get(), true);
+                    } else {
+                        applyFilterAndSort(true);
+                    }
+                })
+                .show();
+    }
+
+    /**
+     * Resolves unknown file sizes asynchronously via single-syscall Os.stat() only when
+     * the user chooses a Size sort mode, showing the top progress bar without blocking UI.
+     */
+    private void resolveSizesAndApplySort(int gen, boolean resetScroll) {
+        List<FileEntry> needStat = new ArrayList<>();
+        for (FileEntry e : allEntries) {
+            if (!e.isDirectory && e.sizeBytes < 0) {
+                needStat.add(e);
+            }
+        }
+        if (needStat.isEmpty()) {
+            applyFilterAndSort(resetScroll);
+            return;
+        }
+        final int total = needStat.size();
+        folderProgress.setIndeterminate(false);
+        folderProgress.setMax(total);
+        folderProgress.setProgress(0);
+        folderProgress.setVisibility(View.VISIBLE);
+
+        dirExecutor.execute(() -> {
+            long lastTickMs = SystemClock.uptimeMillis();
+            for (int i = 0; i < total; i++) {
+                if ((i & 15) == 0 && gen != dirLoadGen.get()) return;
+                FileEntry e = needStat.get(i);
+                if (e.sizeBytes < 0) {
+                    try {
+                        StructStat st = Os.stat(e.file.getAbsolutePath());
+                        e.sizeBytes = OsConstants.S_ISDIR(st.st_mode) ? 0L : st.st_size;
+                    } catch (ErrnoException ex) {
+                        e.sizeBytes = 0L;
+                    }
+                }
+                int processed = i + 1;
+                if (processed < total && (processed & 31) == 0) {
+                    long now = SystemClock.uptimeMillis();
+                    if (now - lastTickMs >= DIR_LOAD_PUBLISH_INTERVAL_MS) {
+                        lastTickMs = now;
+                        mainHandler.post(() -> {
+                            if (gen == dirLoadGen.get() && !isDestroyed() && !isFinishing()) {
+                                folderProgress.setProgress(processed);
+                            }
+                        });
+                    }
+                }
+            }
+            mainHandler.post(() -> {
+                if (gen != dirLoadGen.get() || isDestroyed() || isFinishing()) return;
+                folderProgress.setVisibility(View.GONE);
+                applyFilterAndSort(resetScroll);
+            });
+        });
+    }
+
+    private void applyFilterAndSort(boolean resetScroll) {
+        String q = searchQuery.toLowerCase(Locale.ROOT);
+        String[] tokens = q.isEmpty() ? null : q.split("\\s+");
+
+        List<FileEntry> filtered = new ArrayList<>(allEntries.size());
+        if (tokens == null) {
+            filtered.addAll(allEntries);
+        } else {
+            for (FileEntry e : allEntries) {
+                if (matchesAllTokens(e, tokens)) {
+                    filtered.add(e);
+                }
+            }
+        }
+
+        filtered.sort(comparatorForSortMode(sortMode));
+
+        entries.clear();
+        entries.addAll(filtered);
+        fileAdapter.notifyDataSetChanged();
+        if (resetScroll && !entries.isEmpty()) {
+            fileList.setSelection(0);
+        }
+
+        if (entries.isEmpty()) {
+            if (!allEntries.isEmpty() && tokens != null) {
+                tvEmpty.setText("No files or folders match \"" + searchQuery + "\".");
+            } else {
+                tvEmpty.setText(hasStorageAccess()
+                        ? "This folder is empty."
+                        : "Grant storage access above to browse folders.");
+            }
+            tvEmpty.setVisibility(View.VISIBLE);
+        } else {
+            tvEmpty.setVisibility(View.GONE);
+        }
+    }
+
+    private static boolean matchesAllTokens(FileEntry e, String[] tokens) {
+        String hdrLower = e.effectiveHdrLower();
+        for (String rawTok : tokens) {
+            if (rawTok.isEmpty()) continue;
+            String tok = (rawTok.charAt(0) == '.' && rawTok.length() > 1) ? rawTok.substring(1) : rawTok;
+            boolean matched = e.nameLower.contains(rawTok)
+                    || (!e.extLower.isEmpty() && (e.extLower.equals(tok) || e.extLower.contains(tok)))
+                    || (!hdrLower.isEmpty() && matchesHdrToken(hdrLower, tok));
+            if (!matched) return false;
+        }
+        return true;
+    }
+
+    private static boolean matchesHdrToken(String hdrLower, String tok) {
+        if (hdrLower.contains(tok)) return true;
+        if ((tok.equals("dv") || tok.equals("dovi")) && hdrLower.contains("dolby vision")) return true;
+        if (tok.equals("dv2") && hdrLower.contains("dolby vision advanced")) return true;
+        if (tok.equals("hdr10plus") && hdrLower.contains("hdr10+")) return true;
+        return false;
+    }
+
+    private static Comparator<FileEntry> comparatorForSortMode(int mode) {
+        return (a, b) -> {
+            // Keep folders grouped first across all sort modes
+            int groupA = a.isDirectory ? 0 : (a.mediaItem != null ? 1 : 2);
+            int groupB = b.isDirectory ? 0 : (b.mediaItem != null ? 1 : 2);
+            if (mode == SORT_SIZE_DESC || mode == SORT_SIZE_ASC) {
+                // Group folders first (sorted by name), then all files sorted by size
+                if (a.isDirectory != b.isDirectory) return a.isDirectory ? -1 : 1;
+                if (a.isDirectory) return a.nameLower.compareTo(b.nameLower);
+                long sa = Math.max(0L, a.sizeBytes);
+                long sb = Math.max(0L, b.sizeBytes);
+                int cmp = (mode == SORT_SIZE_DESC) ? Long.compare(sb, sa) : Long.compare(sa, sb);
+                return (cmp != 0) ? cmp : a.nameLower.compareTo(b.nameLower);
+            }
+            if (groupA != groupB) return Integer.compare(groupA, groupB);
+            if (mode == SORT_NAME_DESC) {
+                return b.nameLower.compareTo(a.nameLower);
+            }
+            if (mode == SORT_TYPE) {
+                if (!a.isDirectory) {
+                    int extCmp = a.extLower.compareTo(b.extLower);
+                    if (extCmp != 0) return extCmp;
+                }
+                return a.nameLower.compareTo(b.nameLower);
+            }
+            return a.nameLower.compareTo(b.nameLower);
+        };
     }
 
     private static List<FileEntry> combineEntries(
@@ -845,7 +1067,7 @@ public final class MainActivity extends Activity {
     private void syncCurrentFolderToDms() {
         if (serverService == null || !serverService.isServerRunning()) return;
         List<MediaItem> folderMedia = new ArrayList<>();
-        for (FileEntry e : entries) {
+        for (FileEntry e : allEntries) {
             if (e.mediaItem != null) folderMedia.add(e.mediaItem);
         }
         serverService.getServer().updateCatalog(folderMedia);
@@ -1219,6 +1441,9 @@ public final class MainActivity extends Activity {
 
     private static final class FileEntry {
         final File file;
+        final String nameLower;
+        final String extLower;
+        final String filenameHdrLower;
         volatile boolean isDirectory;
         final MediaItem mediaItem; // non-null only for playable audio/video files
         volatile long sizeBytes;
@@ -1227,9 +1452,55 @@ public final class MainActivity extends Activity {
 
         FileEntry(File file, boolean isDirectory, MediaItem mediaItem, long sizeBytes) {
             this.file = file;
+            this.nameLower = file.getName().toLowerCase(Locale.ROOT);
+            this.extLower = isDirectory ? "" : MediaItem.extensionOf(this.nameLower);
+            this.filenameHdrLower = (!isDirectory && mediaItem != null && !mediaItem.isAudio)
+                    ? inferHdrFromNameLower(this.nameLower) : "";
             this.isDirectory = isDirectory;
             this.mediaItem = mediaItem;
             this.sizeBytes = sizeBytes;
+        }
+
+        String effectiveHdrLower() {
+            NativeDirScanner.MediaProbe p = probe;
+            if (p != null && !p.hdrFormat.isEmpty()) {
+                return p.hdrFormat.toLowerCase(Locale.ROOT);
+            }
+            return filenameHdrLower;
+        }
+
+        private static String inferHdrFromNameLower(String lower) {
+            if (lower.contains("dolby.vision.advanced") || lower.contains("dolby vision advanced")
+                    || lower.contains("dv.advanced") || hasAsciiToken(lower, "dv2")) {
+                return "dolby vision advanced";
+            }
+            if (lower.contains("dolby.vision") || lower.contains("dolby vision")
+                    || lower.contains("dovi") || hasAsciiToken(lower, "dv")) {
+                return "dolby vision";
+            }
+            if (lower.contains("hdr10+ advanced") || lower.contains("hdr10+.advanced")
+                    || lower.contains("hdr10plus.advanced") || lower.contains("hdr10plus advanced")
+                    || lower.contains("hdr10p.adv")) {
+                return "hdr10+ advanced";
+            }
+            if (lower.contains("hdr10+") || lower.contains("hdr10plus") || hasAsciiToken(lower, "hdr10p")) {
+                return "hdr10+";
+            }
+            if (hasAsciiToken(lower, "hdr10")) return "hdr10";
+            if (hasAsciiToken(lower, "hdr") || hasAsciiToken(lower, "hlg")) return "hdr";
+            return "";
+        }
+
+        private static boolean hasAsciiToken(String s, String token) {
+            int idx = s.indexOf(token);
+            while (idx >= 0) {
+                boolean leftOk = idx == 0 || !Character.isLetterOrDigit(s.charAt(idx - 1));
+                int end = idx + token.length();
+                boolean rightOk = end == s.length() || !Character.isLetterOrDigit(s.charAt(end));
+                if (leftOk && rightOk) return true;
+                idx = s.indexOf(token, idx + 1);
+            }
+            return false;
         }
 
         boolean isSelectable() {
