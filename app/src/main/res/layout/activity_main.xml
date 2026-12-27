@@ -196,6 +196,15 @@
             android:textColor="@color/m3_on_surface_variant"
             android:textSize="13sp" />
 
+        <ImageButton
+            android:id="@+id/btn_refresh_tree"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:layout_marginStart="4dp"
+            android:contentDescription="Refresh folder index"
+            android:src="@drawable/ic_refresh" />
+
         <Button
             android:id="@+id/btn_home_dir"
             android:layout_width="wrap_content"

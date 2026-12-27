@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="32dp"
+    android:height="32dp"
+    android:viewportWidth="32"
+    android:viewportHeight="32">
+    <!-- Material 3 Expressive tonal circular icon button backdrop -->
+    <path
+        android:fillColor="@color/m3_surface_container_high"
+        android:pathData="M16,1C24.28,1 31,7.72 31,16S24.28,31 16,31S1,24.28 1,16S7.72,1 16,1z" />
+    <!-- Material Symbols Rounded: refresh (centered 24dp glyph scaled to 18dp) -->
+    <group
+        android:translateX="7"
+        android:translateY="7"
+        android:scaleX="0.75"
+        android:scaleY="0.75">
+        <path
+            android:fillColor="@color/m3_on_surface"
+            android:pathData="M12,20c-2.23,0 -4.12,-0.78 -5.67,-2.33C4.78,16.12 4,14.23 4,12s0.78,-4.12 2.33,-5.67C7.88,4.78 9.77,4 12,4c1.15,0 2.25,0.24 3.3,0.71c1.05,0.48 1.95,1.14 2.7,1.99V5c0,-0.42 0.14,-0.77 0.43,-1.06C18.72,3.64 19.07,3.5 19.5,3.5s0.78,0.14 1.07,0.44C20.86,4.23 21,4.58 21,5v5c0,0.42 -0.14,0.77 -0.43,1.06C20.28,11.36 19.92,11.5 19.5,11.5h-5c-0.42,0 -0.77,-0.14 -1.06,-0.44C13.14,10.77 13,10.42 13,10s0.14,-0.77 0.44,-1.06C13.73,8.64 14.08,8.5 14.5,8.5h2.2c-0.55,-0.75 -1.23,-1.35 -2.05,-1.8C13.83,6.23 12.95,6 12,6c-1.67,0 -3.08,0.58 -4.25,1.75S6,10.33 6,12s0.58,3.08 1.75,4.25S10.33,18 12,18c1.27,0 2.41,-0.36 3.44,-1.08c1.02,-0.72 1.74,-1.66 2.16,-2.82c0.13,-0.38 0.37,-0.67 0.72,-0.87c0.35,-0.2 0.72,-0.25 1.13,-0.13c0.43,0.12 0.75,0.38 0.94,0.78c0.19,0.4 0.21,0.82 0.06,1.25c-0.58,1.58 -1.58,2.88 -3,3.88C16.03,20.01 14.21,20 12,20z" />
+    </group>
+</vector>

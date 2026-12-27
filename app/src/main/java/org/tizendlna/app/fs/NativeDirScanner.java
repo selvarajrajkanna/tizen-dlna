@@ -35,7 +35,7 @@ public final class NativeDirScanner {
         public final String name;
         public final int kind;
 
-        DirEntry(String name, int kind) {
+        public DirEntry(String name, int kind) {
             this.name = name;
             this.kind = kind;
         }
@@ -118,6 +118,39 @@ public final class NativeDirScanner {
     }
 
     /**
+     * Recursively lists all non-hidden folders and regular files under {@code rootDir}
+     * using POSIX {@code opendir}/{@code readdir} + {@code d_type} (zero {@code stat()} syscalls).
+     * Each returned {@link DirEntry#name} is a relative path (e.g. {@code "Movies/SciFi/Dune.mkv"}).
+     * Returns {@code null} if the native library is unavailable.
+     */
+    public static List<DirEntry> buildTree(File rootDir) {
+        if (!AVAILABLE || rootDir == null) return null;
+        byte[] pathUtf8 = rootDir.getAbsolutePath().getBytes(StandardCharsets.UTF_8);
+        byte[] cPath = new byte[pathUtf8.length + 1];
+        System.arraycopy(pathUtf8, 0, cPath, 0, pathUtf8.length);
+
+        byte[] packed = nativeBuildTree(cPath);
+        if (packed == null) return null;
+
+        List<DirEntry> result = new ArrayList<>();
+        int i = 0;
+        int len = packed.length;
+        while (i < len) {
+            int kind = packed[i++] & 0xFF;
+            int start = i;
+            while (i < len && packed[i] != 0) {
+                i++;
+            }
+            if (i > start) {
+                String relPath = new String(packed, start, i - start, StandardCharsets.UTF_8);
+                result.add(new DirEntry(relPath, kind));
+            }
+            i++; // skip NUL terminator
+        }
+        return result;
+    }
+
+    /**
      * Probes container headers only (duration, resolution, codecs, and live size).
      * Never reads full media payloads and never caches results.
      * Returns {@code null} if native library is unavailable or file is not a regular file.
@@ -176,6 +209,8 @@ public final class NativeDirScanner {
     }
 
     private static native byte[] nativeListDir(byte[] nullTerminatedPathUtf8);
+
+    private static native byte[] nativeBuildTree(byte[] nullTerminatedRootPathUtf8);
 
     private static native byte[] nativeProbeMedia(byte[] nullTerminatedPathUtf8);
 }

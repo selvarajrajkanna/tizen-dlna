@@ -101,6 +101,143 @@ pub unsafe extern "system" fn Java_org_tizendlna_app_fs_NativeDirScanner_nativeL
     result
 }
 
+/// Recursive zero-stat() directory tree walk via POSIX opendir()/readdir() + dirent.d_type.
+/// Skips dotfiles/dotdirs and restricted Android/data & Android/obb subtrees.
+///
+/// Input: null-terminated UTF-8 root directory path as jbyteArray.
+/// Output: packed jbyteArray of entries, each formatted as:
+///   [kind: u8 (1=dir, 2=regular file), utf8_relative_path_bytes..., 0x00]
+#[no_mangle]
+pub unsafe extern "system" fn Java_org_tizendlna_app_fs_NativeDirScanner_nativeBuildTree(
+    env: *mut JNIEnv,
+    _class: jclass,
+    root_path_bytes: jbyteArray,
+) -> jbyteArray {
+    if env.is_null() || root_path_bytes.is_null() {
+        return ptr::null_mut();
+    }
+
+    let jni = match (*env).as_ref() {
+        Some(v) => v,
+        None => return ptr::null_mut(),
+    };
+    let get_elems = match jni.GetByteArrayElements {
+        Some(f) => f,
+        None => return ptr::null_mut(),
+    };
+    let release_elems = match jni.ReleaseByteArrayElements {
+        Some(f) => f,
+        None => return ptr::null_mut(),
+    };
+    let new_byte_array = match jni.NewByteArray {
+        Some(f) => f,
+        None => return ptr::null_mut(),
+    };
+    let set_region = match jni.SetByteArrayRegion {
+        Some(f) => f,
+        None => return ptr::null_mut(),
+    };
+
+    let raw_path = get_elems(env, root_path_bytes, ptr::null_mut());
+    if raw_path.is_null() {
+        return ptr::null_mut();
+    }
+    let root_bytes = CStr::from_ptr(raw_path as *const libc::c_char).to_bytes().to_vec();
+    release_elems(env, root_path_bytes, raw_path, JNI_ABORT);
+
+    if root_bytes.is_empty() {
+        return ptr::null_mut();
+    }
+
+    let mut out: Vec<u8> = Vec::with_capacity(65_536);
+    // Iterative DFS stack of (full_path_without_nul, rel_path)
+    let mut stack: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(128);
+    stack.push((root_bytes, Vec::new()));
+
+    let mut c_path_buf: Vec<u8> = Vec::with_capacity(512);
+    const MAX_ENTRIES: usize = 250_000;
+    let mut entry_count: usize = 0;
+
+    while let Some((dir_full, dir_rel)) = stack.pop() {
+        if entry_count >= MAX_ENTRIES {
+            break;
+        }
+        c_path_buf.clear();
+        c_path_buf.extend_from_slice(&dir_full);
+        c_path_buf.push(0u8);
+
+        let dir = libc::opendir(c_path_buf.as_ptr() as *const libc::c_char);
+        if dir.is_null() {
+            continue;
+        }
+
+        loop {
+            let entry = libc::readdir(dir);
+            if entry.is_null() {
+                break;
+            }
+            let name = CStr::from_ptr((*entry).d_name.as_ptr()).to_bytes();
+            if name.is_empty() || name[0] == b'.' {
+                continue;
+            }
+
+            let d_type = (*entry).d_type;
+            if d_type != libc::DT_DIR && d_type != libc::DT_REG {
+                continue;
+            }
+
+            // Skip Android/data and Android/obb (restricted app-private trees with huge file counts)
+            if d_type == libc::DT_DIR
+                && dir_rel.as_slice() == b"Android"
+                && (name == b"data" || name == b"obb")
+            {
+                continue;
+            }
+
+            let mut child_rel = Vec::with_capacity(dir_rel.len() + 1 + name.len());
+            if !dir_rel.is_empty() {
+                child_rel.extend_from_slice(&dir_rel);
+                child_rel.push(b'/');
+            }
+            child_rel.extend_from_slice(name);
+
+            let kind = if d_type == libc::DT_DIR { KIND_DIR } else { KIND_FILE };
+            out.push(kind);
+            out.extend_from_slice(&child_rel);
+            out.push(0u8);
+            entry_count += 1;
+            if entry_count >= MAX_ENTRIES {
+                break;
+            }
+
+            if d_type == libc::DT_DIR {
+                let mut child_full = Vec::with_capacity(dir_full.len() + 1 + name.len());
+                child_full.extend_from_slice(&dir_full);
+                if !dir_full.ends_with(b"/") {
+                    child_full.push(b'/');
+                }
+                child_full.extend_from_slice(name);
+                stack.push((child_full, child_rel));
+            }
+        }
+
+        libc::closedir(dir);
+    }
+
+    let len = out.len();
+    if len > i32::MAX as usize {
+        return ptr::null_mut();
+    }
+    let result = new_byte_array(env, len as jsize);
+    if result.is_null() {
+        return ptr::null_mut();
+    }
+    if len > 0 {
+        set_region(env, result, 0, len as jsize, out.as_ptr() as *const jbyte);
+    }
+    result
+}
+
 /// Header-only media probe (reads only container headers, never full media payloads).
 ///
 /// Input: null-terminated UTF-8 file path as jbyteArray.

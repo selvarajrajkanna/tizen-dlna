@@ -62,12 +62,17 @@ import org.tizendlna.app.model.TvDevice;
 import org.tizendlna.app.service.DlnaServerService;
 
 import java.io.File;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Deque;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -152,6 +157,10 @@ public final class MainActivity extends Activity {
     private File storageRoot;
     private File currentDir;
     private final AtomicInteger dirLoadGen = new AtomicInteger(0);
+    private final AtomicInteger treeGen = new AtomicInteger(0);
+    private final AtomicBoolean treeBuilding = new AtomicBoolean(false);
+    private volatile List<TreeNode> sessionTree;
+    private volatile Map<String, List<String>> sessionSubtitlesByDir;
     private final List<FileEntry> allEntries = new ArrayList<>();
     private final List<FileEntry> entries = new ArrayList<>();
     private String searchQuery = "";
@@ -336,6 +345,7 @@ public final class MainActivity extends Activity {
         tvSelectedTv.setOnClickListener(v -> showTvPicker());
         findViewById(R.id.btn_grant_files).setOnClickListener(v -> openAllFilesPermission());
         btnUpDir.setOnClickListener(v -> navigateUp());
+        findViewById(R.id.btn_refresh_tree).setOnClickListener(v -> refreshTreeAndCurrentFolder());
         findViewById(R.id.btn_home_dir).setOnClickListener(v -> openDirectory(storageRoot));
         btnSort.setText(SORT_BUTTON_LABELS[sortMode]);
         btnSort.setOnClickListener(v -> showSortPicker());
@@ -874,7 +884,9 @@ public final class MainActivity extends Activity {
                 if (gen != dirLoadGen.get() || isDestroyed() || isFinishing()) return;
                 allEntries.clear();
                 allEntries.addAll(combined);
-                folderProgress.setVisibility(View.GONE);
+                if (!treeBuilding.get()) {
+                    folderProgress.setVisibility(View.GONE);
+                }
                 syncCurrentFolderToDms();
                 if (isSizeSort(sortMode)) {
                     resolveSizesAndApplySort(gen, needResetScroll);
@@ -979,18 +991,191 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void refreshTreeAndCurrentFolder() {
+        if (!hasStorageAccess()) {
+            Toast.makeText(this, "Grant storage access first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        rebuildSessionTree(true);
+        if (currentDir != null) {
+            openDirectory(currentDir, false);
+        }
+    }
+
+    private void ensureSessionTree() {
+        if (sessionTree != null || !treeBuilding.compareAndSet(false, true)) return;
+        runTreeBuild(false);
+    }
+
+    private void rebuildSessionTree(boolean showToast) {
+        treeBuilding.set(true);
+        runTreeBuild(showToast);
+    }
+
+    private void runTreeBuild(boolean showToast) {
+        if (storageRoot == null) {
+            treeBuilding.set(false);
+            return;
+        }
+        final int gen = treeGen.incrementAndGet();
+        mainHandler.post(() -> {
+            if (!isDestroyed() && !isFinishing()) {
+                folderProgress.setIndeterminate(true);
+                folderProgress.setVisibility(View.VISIBLE);
+            }
+        });
+
+        dirExecutor.execute(() -> {
+            try {
+                List<NativeDirScanner.DirEntry> raw = NativeDirScanner.buildTree(storageRoot);
+                if (gen != treeGen.get()) return;
+
+                if (raw == null) {
+                    raw = buildTreeJavaFallback(storageRoot, gen);
+                    if (gen != treeGen.get()) return;
+                }
+
+                List<TreeNode> nodes = new ArrayList<>(raw.size());
+                Map<String, List<String>> subsByDir = new HashMap<>();
+
+                for (int i = 0; i < raw.size(); i++) {
+                    if ((i & 511) == 0 && gen != treeGen.get()) return;
+                    NativeDirScanner.DirEntry d = raw.get(i);
+                    boolean isDir = (d.kind == NativeDirScanner.KIND_DIR);
+                    TreeNode node = new TreeNode(d.name, isDir);
+                    nodes.add(node);
+                    if (node.isSubtitle) {
+                        subsByDir.computeIfAbsent(node.parentRel, k -> new ArrayList<>()).add(node.name);
+                    }
+                }
+                if (gen != treeGen.get()) return;
+
+                sessionTree = nodes;
+                sessionSubtitlesByDir = subsByDir;
+
+                mainHandler.post(() -> {
+                    if (gen != treeGen.get() || isDestroyed() || isFinishing()) return;
+                    folderProgress.setVisibility(View.GONE);
+                    if (!searchQuery.isEmpty()) {
+                        applyFilterAndSort(true);
+                    }
+                    if (showToast) {
+                        Toast.makeText(this, "Search index refreshed (" + nodes.size() + " items)", Toast.LENGTH_SHORT).show();
+                    }
+                });
+            } finally {
+                if (gen == treeGen.get()) {
+                    treeBuilding.set(false);
+                }
+            }
+        });
+    }
+
+    private List<NativeDirScanner.DirEntry> buildTreeJavaFallback(File root, int gen) {
+        List<NativeDirScanner.DirEntry> out = new ArrayList<>();
+        Deque<File> stack = new ArrayDeque<>();
+        Deque<String> relStack = new ArrayDeque<>();
+        stack.push(root);
+        relStack.push("");
+
+        while (!stack.isEmpty() && out.size() < 250_000) {
+            if (gen != treeGen.get()) return out;
+            File dir = stack.pop();
+            String dirRel = relStack.pop();
+            String[] names = dir.list();
+            if (names == null) continue;
+            for (String name : names) {
+                if (name == null || name.isEmpty() || name.startsWith(".")) continue;
+                File child = new File(dir, name);
+                boolean isDir = child.isDirectory();
+                if (isDir && "Android".equals(dirRel) && ("data".equals(name) || "obb".equals(name))) {
+                    continue;
+                }
+                String childRel = dirRel.isEmpty() ? name : (dirRel + "/" + name);
+                out.add(new NativeDirScanner.DirEntry(
+                        childRel, isDir ? NativeDirScanner.KIND_DIR : NativeDirScanner.KIND_FILE));
+                if (isDir) {
+                    stack.push(child);
+                    relStack.push(childRel);
+                }
+            }
+        }
+        return out;
+    }
+
+    private String currentDirRelativePrefixLower() {
+        if (currentDir == null || storageRoot == null) return "";
+        String rootPath = storageRoot.getAbsolutePath();
+        String curPath = currentDir.getAbsolutePath();
+        if (curPath.equals(rootPath) || !curPath.startsWith(rootPath)) return "";
+        String rel = curPath.substring(rootPath.length());
+        if (rel.startsWith("/")) rel = rel.substring(1);
+        if (rel.isEmpty()) return "";
+        return (rel + "/").toLowerCase(Locale.ROOT);
+    }
+
     private void applyFilterAndSort(boolean resetScroll) {
         String q = searchQuery.toLowerCase(Locale.ROOT);
         String[] tokens = q.isEmpty() ? null : q.split("\\s+");
         activeSearchTokens = tokens;
 
-        List<FileEntry> filtered = new ArrayList<>(allEntries.size());
+        List<FileEntry> filtered;
         if (tokens == null) {
-            filtered.addAll(allEntries);
+            filtered = new ArrayList<>(allEntries);
         } else {
-            for (FileEntry e : allEntries) {
-                if (matchesAllTokens(e, tokens)) {
-                    filtered.add(e);
+            List<TreeNode> tree = sessionTree;
+            if (tree == null) {
+                // First search in session: build the in-memory tree async while showing current-folder hits immediately
+                ensureSessionTree();
+                filtered = new ArrayList<>();
+                for (FileEntry e : allEntries) {
+                    if (matchesAllTokens(e, tokens)) {
+                        filtered.add(e);
+                    }
+                }
+            } else {
+                String scopePrefixLower = currentDirRelativePrefixLower();
+                int scopePrefixLen = scopePrefixLower.length();
+                Map<String, List<String>> subsByDir = sessionSubtitlesByDir;
+                Map<String, MediaItem.SubtitleIndex> subIndexCache = new HashMap<>();
+                filtered = new ArrayList<>();
+
+                for (int i = 0; i < tree.size(); i++) {
+                    TreeNode node = tree.get(i);
+                    if (scopePrefixLen > 0 && !node.relPathLower.startsWith(scopePrefixLower)) {
+                        continue;
+                    }
+                    if (!matchesNodeAllTokens(node, tokens)) {
+                        continue;
+                    }
+                    File f = new File(storageRoot, node.relPath);
+                    MediaItem item = null;
+                    if (node.isPlayable) {
+                        MediaItem.SubtitleIndex subIdx = subIndexCache.get(node.parentRel);
+                        if (subIdx == null && subsByDir != null) {
+                            List<String> dirSubs = subsByDir.get(node.parentRel);
+                            if (dirSubs != null && !dirSubs.isEmpty()) {
+                                File parentFile = node.parentRel.isEmpty()
+                                        ? storageRoot : new File(storageRoot, node.parentRel);
+                                subIdx = MediaItem.SubtitleIndex.buildFromNames(parentFile, dirSubs);
+                                subIndexCache.put(node.parentRel, subIdx);
+                            }
+                        }
+                        File parentFile = node.parentRel.isEmpty()
+                                ? storageRoot : new File(storageRoot, node.parentRel);
+                        item = MediaItem.fromName(parentFile, node.name, subIdx);
+                    }
+                    String parentDisplay = "";
+                    if (!node.parentRel.isEmpty()) {
+                        String relParent = (scopePrefixLen > 0 && node.parentRel.length() >= scopePrefixLen)
+                                ? node.parentRel.substring(scopePrefixLen)
+                                : (scopePrefixLen > 0 ? "" : node.parentRel);
+                        if (!relParent.isEmpty()) {
+                            parentDisplay = relParent.replace("/", " / ");
+                        }
+                    }
+                    filtered.add(new FileEntry(f, node.isDirectory, item, node.isDirectory ? 0L : MediaItem.SIZE_UNKNOWN, parentDisplay));
+                    if (filtered.size() >= 1500) break; // cap visible search hits for instant UI
                 }
             }
         }
@@ -1005,8 +1190,10 @@ public final class MainActivity extends Activity {
         }
 
         if (entries.isEmpty()) {
-            if (!allEntries.isEmpty() && tokens != null) {
-                tvEmpty.setText("No files or folders match \"" + searchQuery + "\".");
+            if (tokens != null) {
+                tvEmpty.setText(treeBuilding.get()
+                        ? "Building search index..."
+                        : "No files or folders match \"" + searchQuery + "\".");
             } else {
                 tvEmpty.setText(hasStorageAccess()
                         ? "This folder is empty."
@@ -1016,6 +1203,18 @@ public final class MainActivity extends Activity {
         } else {
             tvEmpty.setVisibility(View.GONE);
         }
+    }
+
+    private static boolean matchesNodeAllTokens(TreeNode node, String[] tokens) {
+        for (String rawTok : tokens) {
+            if (rawTok.isEmpty()) continue;
+            String tok = (rawTok.charAt(0) == '.' && rawTok.length() > 1) ? rawTok.substring(1) : rawTok;
+            boolean matched = node.nameLower.contains(rawTok)
+                    || (!node.extLower.isEmpty() && (node.extLower.equals(tok) || node.extLower.contains(tok)))
+                    || (!node.hdrLower.isEmpty() && matchesHdrToken(node.hdrLower, tok));
+            if (!matched) return false;
+        }
+        return true;
     }
 
     private static boolean matchesAllTokens(FileEntry e, String[] tokens) {
@@ -1452,11 +1651,40 @@ public final class MainActivity extends Activity {
         return sb.toString();
     }
 
+    private static final class TreeNode {
+        final String relPath;
+        final String relPathLower;
+        final String parentRel;
+        final String name;
+        final String nameLower;
+        final String extLower;
+        final String hdrLower;
+        final boolean isDirectory;
+        final boolean isPlayable;
+        final boolean isSubtitle;
+
+        TreeNode(String relPath, boolean isDirectory) {
+            this.relPath = relPath;
+            this.relPathLower = relPath.toLowerCase(Locale.ROOT);
+            int slash = relPath.lastIndexOf('/');
+            this.parentRel = (slash > 0) ? relPath.substring(0, slash) : "";
+            this.name = (slash >= 0) ? relPath.substring(slash + 1) : relPath;
+            this.nameLower = this.name.toLowerCase(Locale.ROOT);
+            this.isDirectory = isDirectory;
+            this.extLower = isDirectory ? "" : MediaItem.extensionOf(this.nameLower);
+            this.isPlayable = !isDirectory && MediaItem.isPlayableMediaName(this.name);
+            this.isSubtitle = !isDirectory && MediaItem.isSubtitleFile(this.name);
+            this.hdrLower = (this.isPlayable && !MediaItem.isAudioFile(this.name))
+                    ? FileEntry.inferHdrFromNameLower(this.nameLower) : "";
+        }
+    }
+
     private static final class FileEntry {
         final File file;
         final String nameLower;
         final String extLower;
         final String filenameHdrLower;
+        final String parentHint; // non-empty for recursive subfolder search results
         volatile boolean isDirectory;
         final MediaItem mediaItem; // non-null only for playable audio/video files
         volatile long sizeBytes;
@@ -1464,11 +1692,16 @@ public final class MainActivity extends Activity {
         volatile boolean statRequested;
 
         FileEntry(File file, boolean isDirectory, MediaItem mediaItem, long sizeBytes) {
+            this(file, isDirectory, mediaItem, sizeBytes, "");
+        }
+
+        FileEntry(File file, boolean isDirectory, MediaItem mediaItem, long sizeBytes, String parentHint) {
             this.file = file;
             this.nameLower = file.getName().toLowerCase(Locale.ROOT);
             this.extLower = isDirectory ? "" : MediaItem.extensionOf(this.nameLower);
             this.filenameHdrLower = (!isDirectory && mediaItem != null && !mediaItem.isAudio)
                     ? inferHdrFromNameLower(this.nameLower) : "";
+            this.parentHint = (parentHint != null) ? parentHint : "";
             this.isDirectory = isDirectory;
             this.mediaItem = mediaItem;
             this.sizeBytes = sizeBytes;
@@ -1572,9 +1805,10 @@ public final class MainActivity extends Activity {
                 vh.title.setText(entry.file.getName());
             }
 
+            String parentPrefix = entry.parentHint.isEmpty() ? "" : (entry.parentHint + "  •  ");
             if (entry.isDirectory) {
                 vh.icon.setImageResource(R.drawable.ic_folder);
-                vh.meta.setText("Folder");
+                vh.meta.setText(parentPrefix + "Folder");
                 vh.hdrBadge.setVisibility(View.GONE);
                 vh.subBadge.setVisibility(View.GONE);
                 convertView.setAlpha(1.0f);
@@ -1583,9 +1817,9 @@ public final class MainActivity extends Activity {
                 vh.icon.setImageResource(item.isAudio ? R.drawable.ic_audio : R.drawable.ic_video);
                 long sz = entry.sizeBytes;
                 if (sz >= 0) {
-                    vh.meta.setText(formatMediaMeta(item.isAudio, sz, entry.probe));
+                    vh.meta.setText(parentPrefix + formatMediaMeta(item.isAudio, sz, entry.probe));
                 } else {
-                    vh.meta.setText(item.isAudio ? "Audio" : "Video");
+                    vh.meta.setText(parentPrefix + (item.isAudio ? "Audio" : "Video"));
                     if (!entry.statRequested) {
                         requestLazyStat(entry);
                     }
@@ -1607,9 +1841,9 @@ public final class MainActivity extends Activity {
                 vh.icon.setImageResource(R.drawable.ic_file);
                 long sz = entry.sizeBytes;
                 if (sz >= 0) {
-                    vh.meta.setText(MediaItem.formatHumanSize(sz) + "  •  Not selectable");
+                    vh.meta.setText(parentPrefix + MediaItem.formatHumanSize(sz) + "  •  Not selectable");
                 } else {
-                    vh.meta.setText("Not selectable");
+                    vh.meta.setText(parentPrefix + "Not selectable");
                     if (!entry.statRequested) {
                         requestLazyStat(entry);
                     }

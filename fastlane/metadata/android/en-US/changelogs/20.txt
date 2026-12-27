@@ -1,0 +1,2 @@
+- Add Rust zero-stat() session tree for instant recursive subfolder search (searches everything at Root)
+- Add Material 3 Expressive refresh button left of Root to rebuild the session search index
