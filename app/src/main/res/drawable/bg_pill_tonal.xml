@@ -1,5 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <solid android:color="@color/m3_secondary_container" />
-    <corners android:radius="20dp" />
-</shape>
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="?android:attr/colorControlHighlight">
+    <item>
+        <selector android:enterFadeDuration="80" android:exitFadeDuration="120">
+            <!-- Material 3 Expressive: pill morphs to soft squircle on press -->
+            <item android:state_pressed="true">
+                <shape android:shape="rectangle">
+                    <solid android:color="@color/m3_secondary_container" />
+                    <corners android:radius="10dp" />
+                </shape>
+            </item>
+            <item>
+                <shape android:shape="rectangle">
+                    <solid android:color="@color/m3_secondary_container" />
+                    <corners android:radius="999dp" />
+                </shape>
+            </item>
+        </selector>
+    </item>
+</ripple>

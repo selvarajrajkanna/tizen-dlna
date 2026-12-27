@@ -165,7 +165,7 @@ public final class MainActivity extends Activity {
                         if (!activityStarted || currentItem == null) return;
                         boolean wasPlaying = isPlaying;
                         isPlaying = "PLAYING".equals(st.transportState) || "TRANSITIONING".equals(st.transportState);
-                        btnPlayPause.setText(isPlaying ? "Pause" : "Play");
+                        updatePlayPauseButton(isPlaying);
                         if (wasPlaying != isPlaying && serverService != null) {
                             serverService.updateCastingState(currentItem.title, isPlaying, currentItem.hasSubtitle());
                         }
@@ -503,17 +503,35 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void updatePlayPauseButton(boolean playing) {
+        if (playing) {
+            btnPlayPause.setText("Pause");
+            btnPlayPause.setBackgroundResource(R.drawable.bg_pill_primary);
+            btnPlayPause.setTextColor(getColor(R.color.m3_on_primary));
+        } else {
+            btnPlayPause.setText("Play");
+            btnPlayPause.setBackgroundResource(R.drawable.bg_pill_tertiary);
+            btnPlayPause.setTextColor(getColor(R.color.m3_on_tertiary_container));
+        }
+    }
+
     private void updateServerUi() {
         if (serverService != null && serverService.isServerRunning()) {
             TizenDlnaServer s = serverService.getServer();
             tvServerStatus.setText("Running  •  " + s.getHostIp() + ":" + s.getPort());
             btnToggleServer.setText("Stop Server");
+            btnToggleServer.setBackgroundResource(R.drawable.bg_pill_tonal);
+            btnToggleServer.setTextColor(getColor(R.color.m3_on_secondary_container));
         } else if (!hasLocalNetworkAccess()) {
             tvServerStatus.setText("Allow Local Network permission to start server");
             btnToggleServer.setText("Start Server");
+            btnToggleServer.setBackgroundResource(R.drawable.bg_pill_tertiary);
+            btnToggleServer.setTextColor(getColor(R.color.m3_on_tertiary_container));
         } else {
             tvServerStatus.setText("Server stopped");
             btnToggleServer.setText("Start Server");
+            btnToggleServer.setBackgroundResource(R.drawable.bg_pill_tertiary);
+            btnToggleServer.setTextColor(getColor(R.color.m3_on_tertiary_container));
         }
     }
 
@@ -1023,7 +1041,7 @@ public final class MainActivity extends Activity {
                     currentPositionMs = 0;
                     isPlaying = true;
                     currentVolume = vol;
-                    btnPlayPause.setText("Pause");
+                    updatePlayPauseButton(true);
                     if (currentDurationMs > 0) {
                         seekBar.setMax((int) (currentDurationMs / 1000L));
                         seekBar.setProgress(0);
@@ -1046,7 +1064,7 @@ public final class MainActivity extends Activity {
                 });
             } catch (Exception e) {
                 mainHandler.post(() -> {
-                    btnPlayPause.setText("Play");
+                    updatePlayPauseButton(false);
                     Toast.makeText(this, "Cast failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
                 });
             }
@@ -1063,7 +1081,7 @@ public final class MainActivity extends Activity {
                 else TvController.play(tv);
                 mainHandler.post(() -> {
                     isPlaying = !pauseNow;
-                    btnPlayPause.setText(isPlaying ? "Pause" : "Play");
+                    updatePlayPauseButton(isPlaying);
                     if (serverService != null && currentItem != null) {
                         serverService.updateCastingState(currentItem.title, isPlaying, currentItem.hasSubtitle());
                     }

@@ -44,31 +44,33 @@
         <Button
             android:id="@+id/btn_toggle_server"
             android:layout_width="wrap_content"
-            android:layout_height="38dp"
+            android:layout_height="40dp"
             android:layout_marginEnd="8dp"
             android:background="@drawable/bg_pill_tonal"
+            android:fontFamily="sans-serif-medium"
             android:minWidth="0dp"
-            android:paddingStart="14dp"
-            android:paddingEnd="14dp"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
             android:stateListAnimator="@null"
             android:text="Stop Server"
             android:textAllCaps="false"
             android:textColor="@color/m3_on_secondary_container"
-            android:textSize="12sp" />
+            android:textSize="13sp" />
 
         <Button
             android:id="@+id/btn_quit"
             android:layout_width="wrap_content"
-            android:layout_height="38dp"
+            android:layout_height="40dp"
             android:background="@drawable/bg_pill_error"
+            android:fontFamily="sans-serif-medium"
             android:minWidth="0dp"
-            android:paddingStart="14dp"
-            android:paddingEnd="14dp"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
             android:stateListAnimator="@null"
             android:text="Quit"
             android:textAllCaps="false"
             android:textColor="@color/m3_on_error_container"
-            android:textSize="12sp" />
+            android:textSize="13sp" />
     </LinearLayout>
 
     <!-- TV Selector Card (Material You tonal surface) -->
@@ -108,17 +110,18 @@
         <Button
             android:id="@+id/btn_scan_tv"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
+            android:layout_height="40dp"
             android:layout_marginStart="8dp"
             android:background="@drawable/bg_pill_primary"
+            android:fontFamily="sans-serif-medium"
             android:minWidth="0dp"
-            android:paddingStart="14dp"
-            android:paddingEnd="14dp"
+            android:paddingStart="18dp"
+            android:paddingEnd="18dp"
             android:stateListAnimator="@null"
             android:text="Scan TV"
             android:textAllCaps="false"
-            android:textColor="@color/m3_on_primary_container"
-            android:textSize="12sp" />
+            android:textColor="@color/m3_on_primary"
+            android:textSize="13sp" />
     </LinearLayout>
 
     <!-- All Files Access Banner -->
@@ -129,7 +132,7 @@
         android:layout_marginStart="14dp"
         android:layout_marginEnd="14dp"
         android:layout_marginBottom="10dp"
-        android:background="@drawable/bg_pill_error"
+        android:background="@drawable/bg_banner_error"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingStart="14dp"
@@ -148,16 +151,19 @@
 
         <Button
             android:id="@+id/btn_grant_files"
-            style="?android:attr/borderlessButtonStyle"
             android:layout_width="wrap_content"
             android:layout_height="36dp"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_pill_surface"
+            android:fontFamily="sans-serif-medium"
             android:minWidth="0dp"
-            android:paddingStart="12dp"
-            android:paddingEnd="12dp"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:stateListAnimator="@null"
             android:text="Allow"
             android:textAllCaps="false"
-            android:textColor="@color/m3_on_error_container"
-            android:textStyle="bold" />
+            android:textColor="@color/m3_on_surface"
+            android:textSize="12sp" />
     </LinearLayout>
 
     <!-- File Manager Path Navigation Bar -->
@@ -192,15 +198,18 @@
 
         <Button
             android:id="@+id/btn_home_dir"
-            style="?android:attr/borderlessButtonStyle"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
+            android:layout_height="34dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_pill_tonal"
+            android:fontFamily="sans-serif-medium"
             android:minWidth="0dp"
-            android:paddingStart="10dp"
-            android:paddingEnd="10dp"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:stateListAnimator="@null"
             android:text="Root"
             android:textAllCaps="false"
-            android:textColor="@color/m3_primary"
+            android:textColor="@color/m3_on_secondary_container"
             android:textSize="12sp" />
     </LinearLayout>
 
@@ -309,16 +318,21 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
+            android:layout_marginTop="8dp"
             android:gravity="center"
             android:orientation="horizontal">
 
             <Button
                 android:id="@+id/btn_rew"
-                style="?android:attr/borderlessButtonStyle"
                 android:layout_width="0dp"
                 android:layout_height="40dp"
+                android:layout_marginEnd="5dp"
                 android:layout_weight="1"
+                android:background="@drawable/bg_pill_surface"
+                android:fontFamily="sans-serif-medium"
+                android:minWidth="0dp"
+                android:padding="0dp"
+                android:stateListAnimator="@null"
                 android:text="-15s"
                 android:textAllCaps="false"
                 android:textColor="@color/m3_on_surface"
@@ -327,22 +341,30 @@
             <Button
                 android:id="@+id/btn_play_pause"
                 android:layout_width="0dp"
-                android:layout_height="38dp"
-                android:layout_weight="1.3"
+                android:layout_height="42dp"
+                android:layout_marginEnd="5dp"
+                android:layout_weight="1.35"
                 android:background="@drawable/bg_pill_primary"
+                android:fontFamily="sans-serif-medium"
+                android:minWidth="0dp"
+                android:padding="0dp"
                 android:stateListAnimator="@null"
                 android:text="Pause"
                 android:textAllCaps="false"
-                android:textColor="@color/m3_on_primary_container"
-                android:textSize="13sp"
-                android:textStyle="bold" />
+                android:textColor="@color/m3_on_primary"
+                android:textSize="13sp" />
 
             <Button
                 android:id="@+id/btn_fwd"
-                style="?android:attr/borderlessButtonStyle"
                 android:layout_width="0dp"
                 android:layout_height="40dp"
+                android:layout_marginEnd="5dp"
                 android:layout_weight="1"
+                android:background="@drawable/bg_pill_surface"
+                android:fontFamily="sans-serif-medium"
+                android:minWidth="0dp"
+                android:padding="0dp"
+                android:stateListAnimator="@null"
                 android:text="+15s"
                 android:textAllCaps="false"
                 android:textColor="@color/m3_on_surface"
@@ -350,10 +372,15 @@
 
             <Button
                 android:id="@+id/btn_stop"
-                style="?android:attr/borderlessButtonStyle"
                 android:layout_width="0dp"
                 android:layout_height="40dp"
+                android:layout_marginEnd="5dp"
                 android:layout_weight="1"
+                android:background="@drawable/bg_pill_error"
+                android:fontFamily="sans-serif-medium"
+                android:minWidth="0dp"
+                android:padding="0dp"
+                android:stateListAnimator="@null"
                 android:text="Stop"
                 android:textAllCaps="false"
                 android:textColor="@color/m3_on_error_container"
@@ -361,24 +388,33 @@
 
             <Button
                 android:id="@+id/btn_vol_down"
-                style="?android:attr/borderlessButtonStyle"
                 android:layout_width="0dp"
                 android:layout_height="40dp"
+                android:layout_marginEnd="5dp"
                 android:layout_weight="0.8"
+                android:background="@drawable/bg_pill_tonal"
+                android:fontFamily="sans-serif-medium"
+                android:minWidth="0dp"
+                android:padding="0dp"
+                android:stateListAnimator="@null"
                 android:text="V-"
                 android:textAllCaps="false"
-                android:textColor="@color/m3_on_surface_variant"
+                android:textColor="@color/m3_on_secondary_container"
                 android:textSize="12sp" />
 
             <Button
                 android:id="@+id/btn_vol_up"
-                style="?android:attr/borderlessButtonStyle"
                 android:layout_width="0dp"
                 android:layout_height="40dp"
                 android:layout_weight="0.8"
+                android:background="@drawable/bg_pill_tonal"
+                android:fontFamily="sans-serif-medium"
+                android:minWidth="0dp"
+                android:padding="0dp"
+                android:stateListAnimator="@null"
                 android:text="V+"
                 android:textAllCaps="false"
-                android:textColor="@color/m3_on_surface_variant"
+                android:textColor="@color/m3_on_secondary_container"
                 android:textSize="12sp" />
         </LinearLayout>
     </LinearLayout>
