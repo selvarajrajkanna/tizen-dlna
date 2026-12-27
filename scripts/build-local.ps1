@@ -9,9 +9,12 @@ $env:ANDROID_SDK_ROOT = $SdkRoot
 $env:JAVA_HOME = $JdkHome
 $env:PATH = "$JdkHome\bin;$SdkRoot\platform;$SdkRoot\cli-tools\bin;$env:PATH"
 
-if (-not (Test-Path "$SdkRoot\platforms\android-37")) {
-    Write-Host "Installing Android 17 (API 37) platform and build-tools..."
-    & $SdkManager --sdk_root=$SdkRoot "platforms;android-37" "build-tools;37.0.0"
+if (-not (Test-Path "$SdkRoot\platforms\android-37") -and -not (Test-Path "$SdkRoot\platforms\android-37.0")) {
+    Write-Host "Installing Android 17 (API 37.0) platform and build-tools..."
+    & $SdkManager --sdk_root=$SdkRoot "platforms;android-37.0" "build-tools;37.0.0"
+}
+if ((Test-Path "$SdkRoot\platforms\android-37.0") -and -not (Test-Path "$SdkRoot\platforms\android-37")) {
+    New-Item -ItemType Junction -Path "$SdkRoot\platforms\android-37" -Target "$SdkRoot\platforms\android-37.0" | Out-Null
 }
 
 $NdkVersion = "27.2.12479018"
