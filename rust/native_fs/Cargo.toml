@@ -1,0 +1,20 @@
+[package]
+name = "tizendlna_fs"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-stat() POSIX readdir + d_type folder scanner for TizenDLNA (Android arm64-v8a)"
+
+[lib]
+name = "tizendlna_fs"
+crate-type = ["cdylib"]
+
+[dependencies]
+jni-sys = "0.3"
+libc = "0.2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

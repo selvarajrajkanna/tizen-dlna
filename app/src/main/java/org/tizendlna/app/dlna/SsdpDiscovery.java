@@ -79,7 +79,7 @@ public final class SsdpDiscovery {
                             + "MAN: \"ssdp:discover\"\r\n"
                             + "MX: 2\r\n"
                             + "ST: " + st + "\r\n"
-                            + "USER-AGENT: Android/16 UPnP/1.1 TizenDLNA/1.0\r\n\r\n";
+                            + "USER-AGENT: Android/17 UPnP/1.1 TizenDLNA/1.0\r\n\r\n";
                     byte[] data = query.getBytes(StandardCharsets.US_ASCII);
                     sock.send(new DatagramPacket(data, data.length, group, SSDP_PORT));
                 }

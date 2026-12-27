@@ -30,6 +30,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Lightweight, zero-copy (FileChannel.transferTo -> Linux sendfile64) HTTP/1.1 + DLNA server
@@ -55,9 +56,15 @@ public final class TizenDlnaServer {
     private static final int SOCKET_SEND_BUF = 262_144; // 256 KB for smooth 4K Wi-Fi 6 bursts
     private static final long TRANSFER_CHUNK = 512L * 1024L; // 512 KB sendfile slice
 
+    public interface StreamActivityListener {
+        void onStreamActivityChanged(boolean active);
+    }
+
     private final String udn = "uuid:" + UUID.nameUUIDFromBytes("TizenDLNA-Android16-DMS".getBytes(StandardCharsets.UTF_8));
     private final ConcurrentHashMap<Long, MediaItem> catalog = new ConcurrentHashMap<>();
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private final AtomicInteger activeStreams = new AtomicInteger(0);
+    private volatile StreamActivityListener streamActivityListener;
     private final ExecutorService workers = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(() -> {
             Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
@@ -98,6 +105,14 @@ public final class TizenDlnaServer {
 
     public boolean isRunning() {
         return running.get();
+    }
+
+    public boolean hasActiveStreams() {
+        return activeStreams.get() > 0;
+    }
+
+    public void setStreamActivityListener(StreamActivityListener listener) {
+        this.streamActivityListener = listener;
     }
 
     public void updateCatalog(List<MediaItem> items) {
@@ -284,7 +299,7 @@ public final class TizenDlnaServer {
                 hdr.append("CaptionInfo.sec: ").append(subUrl).append("\r\n");
             }
         }
-        hdr.append("Server: Android/16 UPnP/1.0 TizenDLNA/1.0\r\n");
+        hdr.append("Server: Android/17 UPnP/1.0 TizenDLNA/1.0\r\n");
         hdr.append("EXT:\r\n");
         hdr.append("Connection: close\r\n\r\n");
 
@@ -292,6 +307,10 @@ public final class TizenDlnaServer {
         if ("HEAD".equals(method) || contentLen == 0) return;
 
         // Zero-copy sendfile64 path on Android ARM64 kernel
+        if (activeStreams.incrementAndGet() == 1) {
+            StreamActivityListener l = streamActivityListener;
+            if (l != null) l.onStreamActivityChanged(true);
+        }
         try (FileChannel fc = FileChannel.open(item.videoFile.toPath(), StandardOpenOption.READ)) {
             long pos = start;
             long remaining = contentLen;
@@ -300,6 +319,11 @@ public final class TizenDlnaServer {
                 if (sent <= 0) break;
                 pos += sent;
                 remaining -= sent;
+            }
+        } finally {
+            if (activeStreams.decrementAndGet() == 0) {
+                StreamActivityListener l = streamActivityListener;
+                if (l != null) l.onStreamActivityChanged(false);
             }
         }
     }
@@ -342,7 +366,7 @@ public final class TizenDlnaServer {
         hdr.append("Accept-Ranges: bytes\r\n");
         hdr.append("transferMode.dlna.org: Interactive\r\n");
         hdr.append("contentFeatures.dlna.org: ").append(DLNA_SUB_FLAGS).append("\r\n");
-        hdr.append("Server: Android/16 UPnP/1.0 TizenDLNA/1.0\r\n");
+        hdr.append("Server: Android/17 UPnP/1.0 TizenDLNA/1.0\r\n");
         hdr.append("Connection: close\r\n\r\n");
 
         writeAll(ch, hdr.toString().getBytes(StandardCharsets.US_ASCII));
@@ -407,7 +431,7 @@ public final class TizenDlnaServer {
           .append("<dc:title>").append(title).append("</dc:title>")
           .append("<upnp:class>").append(upnpClass).append("</upnp:class>")
           .append("<res protocolInfo=\"").append(proto).append("\" ")
-          .append("size=\"").append(item.sizeBytes).append("\" ")
+          .append("size=\"").append(item.freshSizeBytes()).append("\" ")
           .append("duration=\"").append(dur).append("\">")
           .append(vUrl)
           .append("</res>");
@@ -489,7 +513,7 @@ public final class TizenDlnaServer {
                 + "<dlna:X_DLNADOC xmlns:dlna=\"urn:schemas-dlna-org:device-1-0\">DMS-1.50</dlna:X_DLNADOC>"
                 + "<friendlyName>" + xmlEscape(friendlyName) + "</friendlyName>"
                 + "<manufacturer>TizenDLNA</manufacturer>"
-                + "<modelName>TizenDLNA Android 16</modelName>"
+                + "<modelName>TizenDLNA Android 17</modelName>"
                 + "<modelNumber>1.0</modelNumber>"
                 + "<UDN>" + udn + "</UDN>"
                 + "<serviceList>"

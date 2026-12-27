@@ -32,11 +32,23 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Install Android 16 platform & build-tools
+      - name: Install Android 17 platform, build-tools & NDK
         run: |
           SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
+          "$SDKMANAGER" "platforms;android-37" "build-tools;37.0.0" "ndk;27.2.12479018"
+
+      - name: Set up Rust (aarch64-linux-android)
+        run: |
+          rustup target add aarch64-linux-android
+
+      - name: Build Rust zero-stat folder scanner (arm64-v8a / 16KB aligned)
+        env:
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang
+        run: |
+          cargo build --release --target aarch64-linux-android --manifest-path rust/native_fs/Cargo.toml
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          cp rust/native_fs/target/aarch64-linux-android/release/libtizendlna_fs.so app/src/main/jniLibs/arm64-v8a/
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -55,7 +67,7 @@ jobs:
             echo "WARNING: SIGNING_KEYSTORE_BASE64 secret not set; falling back to ephemeral debug key"
           fi
 
-      - name: Build release APK (Android 10-16 / arm64-v8a)
+      - name: Build release APK (Android 10-17 / arm64-v8a)
         env:
           KEYSTORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}

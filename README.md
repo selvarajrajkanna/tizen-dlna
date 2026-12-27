@@ -1,13 +1,13 @@
 # TizenDLNA
 
-Ultra-lightweight, zero-dependency, all-native **Android 10–16 (`arm64-v8a`)** DLNA Media Server & Push Controller built specifically for **Samsung Tizen TVs**.
+Ultra-lightweight, zero-dependency, all-native **Android 10–17 (`arm64-v8a`)** DLNA Media Server & Push Controller built specifically for **Samsung Tizen TVs**.
 
 ## Features
 
 ### Built-in File Manager (No Background Scanning)
-- Browse internal storage directly with an Up button, Root shortcut, path breadcrumb, and Android 13–16 **Predictive Back** folder navigation.
+- Browse internal storage directly with an Up button, Root shortcut, path breadcrumb, and Android 13–17 **Predictive Back** folder navigation.
 - **Only folders, video, and audio files are selectable** (non-media files like `.srt`/`.txt`/`.jpg` are dimmed and non-selectable).
-- Instant folder listing—zero background media indexing or MediaStore battery drain.
+- Instant zero-`stat()` folder listing via a tiny Rust POSIX `readdir`/`d_type` native library (`libtizendlna_fs.so`, 16 KB page-aligned) with viewport-lazy `Os.stat()` file sizes—zero caching and zero background MediaStore battery drain.
 
 ### 100% Samsung Tizen DLNA Compatibility
 - **Automatic same-directory subtitle matching** (`.srt`, `.smi`, `.vtt`, `.ass`, `.ssa`, `.sub`, including `.en.srt` / `.eng.srt` language suffixes) with a pill badge on video rows.
@@ -25,18 +25,18 @@ Ultra-lightweight, zero-dependency, all-native **Android 10–16 (`arm64-v8a`)**
 
 ### Material You & Performance
 - **Zero third-party libraries** — pure Android SDK + Java 21 stdlib, R8 full-mode shrinking, tiny APK, instant startup.
-- **Native Material You UI** using Android 14–16 `@android:color/system_*` dynamic wallpaper colors (Light & Dark DayNight) with a Material 3 palette fallback on Android 10–13, plus a custom **Adaptive + Material You Monochrome** launcher icon.
+- **Native Material You UI** using Android 14–17 `@android:color/system_*` dynamic wallpaper colors (Light & Dark DayNight) with a Material 3 palette fallback on Android 10–13, plus a custom **Adaptive + Material You Monochrome** launcher icon.
 - **64-bit ARMv8/ARMv9 (`arm64-v8a`) + Vulkan 1.1+ baseline** (automatically uses Vulkan 1.3.128 Skia HWUI on Snapdragon 7+ Gen 3 / Adreno 732).
 - **Zero-copy streaming** via `FileChannel.transferTo()` (Linux `sendfile64()`), 256 KB TCP send buffers, `TCP_NODELAY`, efficiency-core background threads (`THREAD_PRIORITY_BACKGROUND`), low-latency Wi-Fi lock, and partial wakelock for screen-off streaming.
 
 ## Requirements
-- Android **10 to 16** (API 29–36), **64-bit (`arm64-v8a`)**, Vulkan 1.1+ GPU.
+- Android **10 to 17** (API 29–37), **64-bit (`arm64-v8a`)**, Vulkan 1.1+ GPU.
 - Phone and Samsung TV on the same Wi-Fi network.
-- **All Files Access** (Android 11–16) or **Storage permission** (Android 10) for browsing folders and reading same-directory subtitles.
+- **All Files Access** (Android 11–17) or **Storage permission** (Android 10) for browsing folders and reading same-directory subtitles.
 
 ## Building & CI Releases
 - **GitHub Actions** (`.github/workflows/ci.yml`):
-  - Builds the `arm64-v8a` release APK with JDK 21, Gradle 8.13, and Android API 36.
+  - Builds the `arm64-v8a` release APK with JDK 21, Gradle 8.13, and Android API 37.
   - Signs with your persistent release keystore via GitHub Secrets (`SIGNING_KEYSTORE_BASE64`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`) for seamless in-place upgrades.
   - Auto-publishes a GitHub Release with `TizenDLNA-v<version>-arm64-v8a.apk`, `.sha256` checksum, and commit changelog, pruning older releases to keep the latest 5.
 - **Local build** (Windows with `D:\code\android-sdk`):

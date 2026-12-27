@@ -9,9 +9,30 @@ $env:ANDROID_SDK_ROOT = $SdkRoot
 $env:JAVA_HOME = $JdkHome
 $env:PATH = "$JdkHome\bin;$SdkRoot\platform;$SdkRoot\cli-tools\bin;$env:PATH"
 
-if (-not (Test-Path "$SdkRoot\platforms\android-36")) {
-    Write-Host "Installing Android 16 (API 36) platform and build-tools..."
-    & $SdkManager --sdk_root=$SdkRoot "platforms;android-36" "build-tools;36.0.0"
+if (-not (Test-Path "$SdkRoot\platforms\android-37")) {
+    Write-Host "Installing Android 17 (API 37) platform and build-tools..."
+    & $SdkManager --sdk_root=$SdkRoot "platforms;android-37" "build-tools;37.0.0"
+}
+
+$NdkVersion = "27.2.12479018"
+$NdkHome = "$SdkRoot\ndk\$NdkVersion"
+if (Get-Command cargo -ErrorAction SilentlyContinue) {
+    if (-not (Test-Path $NdkHome)) {
+        Write-Host "Installing Android NDK $NdkVersion for Rust zero-stat folder scanner..."
+        & $SdkManager --sdk_root=$SdkRoot "ndk;$NdkVersion"
+    }
+    $ClangLinker = "$NdkHome\toolchains\llvm\prebuilt\windows-x86_64\bin\aarch64-linux-android29-clang.cmd"
+    if (Test-Path $ClangLinker) {
+        Write-Host "Building Rust native folder scanner (arm64-v8a)..."
+        $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = $ClangLinker
+        & rustup target add aarch64-linux-android
+        & cargo build --release --target aarch64-linux-android --manifest-path "$PSScriptRoot\..\rust\native_fs\Cargo.toml"
+        $JniOut = "$PSScriptRoot\..\app\src\main\jniLibs\arm64-v8a"
+        New-Item -ItemType Directory -Force -Path $JniOut | Out-Null
+        Copy-Item -Force "$PSScriptRoot\..\rust\native_fs\target\aarch64-linux-android\release\libtizendlna_fs.so" "$JniOut\libtizendlna_fs.so"
+    }
+} else {
+    Write-Host "Cargo not found on PATH; building without Rust scanner (Java fallback will be used)."
 }
 
 Set-Content -Path "$PSScriptRoot\..\local.properties" -Value "sdk.dir=$($SdkRoot -replace '\\','\\')" -Encoding ASCII

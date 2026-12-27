@@ -209,29 +209,47 @@
         android:layout_height="1dp"
         android:background="@color/m3_outline_variant" />
 
-    <!-- Empty Directory Hint -->
-    <TextView
-        android:id="@+id/tv_empty"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:gravity="center"
-        android:padding="32dp"
-        android:text="This folder is empty."
-        android:textColor="@color/m3_on_surface_variant"
-        android:textSize="14sp"
-        android:visibility="gone" />
-
-    <!-- File Manager List -->
-    <ListView
-        android:id="@+id/file_list"
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1"
-        android:clipToPadding="false"
-        android:divider="@color/m3_outline_variant"
-        android:dividerHeight="0.5dp"
-        android:fastScrollEnabled="true"
-        android:paddingBottom="8dp" />
+        android:layout_weight="1">
+
+        <!-- Empty Directory Hint -->
+        <TextView
+            android:id="@+id/tv_empty"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:padding="32dp"
+            android:text="This folder is empty."
+            android:textColor="@color/m3_on_surface_variant"
+            android:textSize="14sp"
+            android:visibility="gone" />
+
+        <!-- File Manager List -->
+        <ListView
+            android:id="@+id/file_list"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clipToPadding="false"
+            android:divider="@color/m3_outline_variant"
+            android:dividerHeight="0.5dp"
+            android:fastScrollEnabled="true"
+            android:paddingBottom="8dp" />
+
+        <!-- Async Folder & Media Loading Progress Bar -->
+        <ProgressBar
+            android:id="@+id/folder_progress"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="4dp"
+            android:layout_gravity="top"
+            android:indeterminate="true"
+            android:indeterminateTint="@color/m3_primary"
+            android:progressBackgroundTint="@color/m3_surface_container_high"
+            android:progressTint="@color/m3_primary"
+            android:visibility="gone" />
+    </FrameLayout>
 
     <!-- Now Playing Material You Bottom Card -->
     <LinearLayout

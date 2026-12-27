@@ -29,13 +29,14 @@ import org.tizendlna.app.net.NetworkUtils;
 
 /**
  * Foreground service keeping the zero-copy DLNA HTTP server and SSDP DMS alive
- * on Android 16, with live Wi-Fi IP monitoring, notification Play/Pause & Stop controls,
+ * on Android 17, with live Wi-Fi IP monitoring, notification Play/Pause & Stop controls,
  * and real-time UI callbacks.
  */
 public final class DlnaServerService extends Service {
     private static final String TAG = "DlnaServerService";
     private static final String CHANNEL_ID = "tizen_dlna_server";
     private static final int NOTIFICATION_ID = 1001;
+    private static final long LOCK_IDLE_RELEASE_MS = 45_000L;
     public static final String ACTION_STOP_SERVER = "org.tizendlna.app.ACTION_STOP_SERVER";
     public static final String ACTION_TOGGLE_PLAY_PAUSE = "org.tizendlna.app.ACTION_TOGGLE_PLAY_PAUSE";
 
@@ -64,10 +65,18 @@ public final class DlnaServerService extends Service {
     private volatile boolean activePlaying;
     private volatile boolean activeHasSub;
 
+    private final Runnable releaseIdleLocksRunnable = () -> {
+        if (!activePlaying && !dlnaServer.hasActiveStreams()) {
+            releaseLocks();
+        }
+    };
+
     @Override
     public void onCreate() {
         super.onCreate();
         createNotificationChannel();
+        dlnaServer.setStreamActivityListener(active ->
+                mainHandler.post(this::updatePowerLocks));
         registerWifiCallback();
         startServerInternal();
     }
@@ -102,7 +111,15 @@ public final class DlnaServerService extends Service {
     }
 
     @Override
+    public void onTimeout(int startId, int fgsType) {
+        Log.w(TAG, "Foreground service timeout reached (type=" + fgsType + "), stopping cleanly");
+        stopServerAndService();
+    }
+
+    @Override
     public void onDestroy() {
+        dlnaServer.setStreamActivityListener(null);
+        mainHandler.removeCallbacks(releaseIdleLocksRunnable);
         unregisterWifiCallback();
         stopServerInternal();
         super.onDestroy();
@@ -158,7 +175,23 @@ public final class DlnaServerService extends Service {
         this.activeTitle = title;
         this.activePlaying = playing;
         this.activeHasSub = hasSub;
+        updatePowerLocks();
         refreshNotification();
+    }
+
+    private void updatePowerLocks() {
+        if (!dlnaServer.isRunning()) {
+            mainHandler.removeCallbacks(releaseIdleLocksRunnable);
+            releaseLocks();
+            return;
+        }
+        if (activePlaying || dlnaServer.hasActiveStreams()) {
+            mainHandler.removeCallbacks(releaseIdleLocksRunnable);
+            acquireLocks();
+        } else {
+            mainHandler.removeCallbacks(releaseIdleLocksRunnable);
+            mainHandler.postDelayed(releaseIdleLocksRunnable, LOCK_IDLE_RELEASE_MS);
+        }
     }
 
     private void refreshNotification() {
@@ -186,7 +219,6 @@ public final class DlnaServerService extends Service {
         } catch (Exception e) {
             Log.e(TAG, "Failed to enter foreground", e);
         }
-        acquireLocks();
         Thread t = new Thread(() -> {
             String ip = NetworkUtils.getLocalWifiIpv4(this);
             if (ip != null) dlnaServer.setHostIp(ip);
@@ -207,6 +239,7 @@ public final class DlnaServerService extends Service {
     }
 
     private void stopServerInternal() {
+        mainHandler.removeCallbacks(releaseIdleLocksRunnable);
         if (ssdpAdvertiser != null) {
             ssdpAdvertiser.stop();
             ssdpAdvertiser = null;

@@ -4,14 +4,14 @@ plugins {
 
 android {
     namespace = "org.tizendlna.app"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "org.tizendlna.app"
         minSdk = 29
-        targetSdk = 36
-        versionCode = 13
-        versionName = "1.4.1"
+        targetSdk = 37
+        versionCode = 14
+        versionName = "2.0.0"
 
         // Strictly 64-bit ARM64 (Snapdragon 7+ Gen 3 / ARMv9-A Cortex-X4/A720/A520)
         ndk {
@@ -70,6 +70,6 @@ android {
     }
 }
 
-// Zero third-party dependencies: 100% pure Android 16 platform SDK + Java 21 stdlib.
+// Zero third-party dependencies: 100% pure Android 17 platform SDK + Java 21 stdlib.
 dependencies {
 }

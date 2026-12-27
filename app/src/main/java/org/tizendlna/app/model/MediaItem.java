@@ -1,12 +1,24 @@
 package org.tizendlna.app.model;
 
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
+
+import org.tizendlna.app.fs.NativeDirScanner;
+
 import java.io.File;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 public final class MediaItem {
+    public static final long SIZE_UNKNOWN = -1L;
+
     public final long id;
     public final File videoFile; // Media file (video or audio)
     public final String title;
@@ -60,6 +72,76 @@ public final class MediaItem {
     public static MediaItem fromFile(File file, File[] directorySiblings) {
         boolean audio = isAudioFile(file.getName());
         File sub = audio ? null : findMatchingSubtitle(file, directorySiblings);
+        return fromFileInternal(file, file.length(), audio, sub);
+    }
+
+    public static MediaItem fromFile(File file, long sizeBytes, SubtitleIndex subtitleIndex) {
+        String name = file.getName();
+        boolean audio = isAudioFile(name);
+        File sub = (!audio && subtitleIndex != null) ? subtitleIndex.findMatch(name) : null;
+        return fromFileInternal(file, sizeBytes, audio, sub);
+    }
+
+    /**
+     * Zero-syscall constructor used during fast directory listing (dir.list()).
+     * Size is left as SIZE_UNKNOWN and resolved lazily for visible rows and freshly on cast.
+     */
+    public static MediaItem fromName(File parentDir, String name, SubtitleIndex subtitleIndex) {
+        File file = new File(parentDir, name);
+        boolean audio = isAudioFile(name);
+        File sub = (!audio && subtitleIndex != null) ? subtitleIndex.findMatch(name) : null;
+        return fromFileInternal(file, SIZE_UNKNOWN, audio, sub);
+    }
+
+    /**
+     * Reads the live file size via a single Os.stat() syscall (never cached).
+     */
+    public long freshSizeBytes() {
+        try {
+            StructStat st = Os.stat(videoFile.getAbsolutePath());
+            return st.st_size;
+        } catch (ErrnoException e) {
+            return videoFile.length();
+        }
+    }
+
+    /**
+     * Re-stats the media file (and matching subtitle, if any) live from disk, probing
+     * container headers via Rust when available to populate live duration and size.
+     * Returns null if the file no longer exists or is not a regular file.
+     */
+    public MediaItem withFreshMetadata() {
+        long liveSize;
+        long liveDuration = 0L;
+        NativeDirScanner.MediaProbe probe = NativeDirScanner.probeMedia(videoFile);
+        if (probe != null) {
+            liveSize = probe.sizeBytes;
+            liveDuration = probe.durationMs;
+        } else {
+            try {
+                StructStat st = Os.stat(videoFile.getAbsolutePath());
+                if (!OsConstants.S_ISREG(st.st_mode)) return null;
+                liveSize = st.st_size;
+            } catch (ErrnoException e) {
+                return null;
+            }
+        }
+
+        File liveSub = null;
+        if (!isAudio && subtitleFile != null) {
+            try {
+                StructStat subSt = Os.stat(subtitleFile.getAbsolutePath());
+                if (OsConstants.S_ISREG(subSt.st_mode) && subtitleFile.canRead()) {
+                    liveSub = subtitleFile;
+                }
+            } catch (ErrnoException ignored) {
+                liveSub = null;
+            }
+        }
+        return fromFileInternal(videoFile, liveSize, liveDuration, isAudio, liveSub);
+    }
+
+    private static MediaItem fromFileInternal(File file, long sizeBytes, long durationMs, boolean audio, File sub) {
         String subType = sub != null ? subtitleTypeOf(sub) : "";
         File parent = file.getParentFile();
         String folder = parent != null ? parent.getName() : "Storage";
@@ -68,8 +150,8 @@ public final class MediaItem {
                 file,
                 file.getName(),
                 folder,
-                file.length(),
-                0L,
+                sizeBytes,
+                durationMs,
                 dlnaMimeForFile(file),
                 audio,
                 sub,
@@ -77,8 +159,12 @@ public final class MediaItem {
         );
     }
 
+    private static MediaItem fromFileInternal(File file, long sizeBytes, boolean audio, File sub) {
+        return fromFileInternal(file, sizeBytes, 0L, audio, sub);
+    }
+
     public boolean hasSubtitle() {
-        return !isAudio && subtitleFile != null && subtitleFile.isFile() && subtitleFile.canRead();
+        return !isAudio && subtitleFile != null;
     }
 
     public static boolean isVideoFile(String name) {
@@ -91,10 +177,17 @@ public final class MediaItem {
         return !ext.isEmpty() && AUDIO_EXTS.contains(ext);
     }
 
+    public static boolean isSubtitleFile(String name) {
+        return subtitleExtRank(extensionOf(name)) >= 0;
+    }
+
+    public static boolean isPlayableMediaName(String name) {
+        return isVideoFile(name) || isAudioFile(name);
+    }
+
     public static boolean isPlayableMedia(File file) {
         if (file == null || !file.isFile()) return false;
-        String name = file.getName();
-        return isVideoFile(name) || isAudioFile(name);
+        return isPlayableMediaName(file.getName());
     }
 
     public static String extensionOf(String name) {
@@ -181,6 +274,105 @@ public final class MediaItem {
         if (bestExact != null) return bestExact;
         if (bestLangEn != null) return bestLangEn;
         return bestLangAny;
+    }
+
+    private static boolean isEnglishSuffix(String suffix) {
+        return suffix.equals("en") || suffix.equals("eng") || suffix.equals("english")
+                || suffix.startsWith("en.") || suffix.startsWith("eng.");
+    }
+
+    /**
+     * Pre-indexed subtitle lookup for a single directory.
+     * Builds in O(S) over subtitle candidates and resolves each video's best subtitle in O(1)
+     * with zero filesystem syscalls per video, preventing O(N^2) stalls in large folders.
+     */
+    public static final class SubtitleIndex {
+        private static final class RankedSub {
+            final File file;
+            final int rank;
+
+            RankedSub(File file, int rank) {
+                this.file = file;
+                this.rank = rank;
+            }
+        }
+
+        private final Map<String, RankedSub> exactMap = new HashMap<>();
+        private final Map<String, RankedSub> langEnMap = new HashMap<>();
+        private final Map<String, RankedSub> langAnyMap = new HashMap<>();
+
+        private SubtitleIndex() {
+        }
+
+        public static SubtitleIndex build(List<File> subtitleCandidates) {
+            SubtitleIndex idx = new SubtitleIndex();
+            if (subtitleCandidates == null || subtitleCandidates.isEmpty()) return idx;
+            for (File f : subtitleCandidates) {
+                if (f == null || !f.isFile() || !f.canRead()) continue;
+                idx.addSubtitle(f);
+            }
+            return idx;
+        }
+
+        /**
+         * Builds the subtitle index purely from filenames returned by dir.list() with zero syscalls.
+         * Subtitle existence/readability is verified live when casting or serving.
+         */
+        public static SubtitleIndex buildFromNames(File parentDir, List<String> subtitleNames) {
+            SubtitleIndex idx = new SubtitleIndex();
+            if (parentDir == null || subtitleNames == null || subtitleNames.isEmpty()) return idx;
+            for (String name : subtitleNames) {
+                if (name == null || name.isEmpty()) continue;
+                idx.addSubtitle(new File(parentDir, name));
+            }
+            return idx;
+        }
+
+        private void addSubtitle(File f) {
+            String fn = f.getName();
+            int fdot = fn.lastIndexOf('.');
+            if (fdot <= 0 || fdot == fn.length() - 1) return;
+
+            String ext = fn.substring(fdot + 1).toLowerCase(Locale.ROOT);
+            int rank = subtitleExtRank(ext);
+            if (rank < 0) return;
+
+            String fbaseLower = fn.substring(0, fdot).toLowerCase(Locale.ROOT);
+            putIfBetter(exactMap, fbaseLower, f, rank);
+
+            int dot = fbaseLower.indexOf('.');
+            while (dot > 0 && dot < fbaseLower.length() - 1) {
+                String prefix = fbaseLower.substring(0, dot);
+                String suffix = fbaseLower.substring(dot + 1);
+                if (isEnglishSuffix(suffix)) {
+                    putIfBetter(langEnMap, prefix, f, rank);
+                } else {
+                    putIfBetter(langAnyMap, prefix, f, rank);
+                }
+                dot = fbaseLower.indexOf('.', dot + 1);
+            }
+        }
+
+        private static void putIfBetter(Map<String, RankedSub> map, String key, File file, int rank) {
+            RankedSub cur = map.get(key);
+            if (cur == null || rank < cur.rank) {
+                map.put(key, new RankedSub(file, rank));
+            }
+        }
+
+        public File findMatch(String videoFileName) {
+            if (videoFileName == null || exactMap.isEmpty()) return null;
+            int dot = videoFileName.lastIndexOf('.');
+            String base = (dot > 0) ? videoFileName.substring(0, dot) : videoFileName;
+            String baseLower = base.toLowerCase(Locale.ROOT);
+
+            RankedSub match = exactMap.get(baseLower);
+            if (match != null) return match.file;
+            match = langEnMap.get(baseLower);
+            if (match != null) return match.file;
+            match = langAnyMap.get(baseLower);
+            return match != null ? match.file : null;
+        }
     }
 
     private static int subtitleExtRank(String ext) {

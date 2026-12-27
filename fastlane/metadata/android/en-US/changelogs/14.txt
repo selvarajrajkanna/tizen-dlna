@@ -1,0 +1,4 @@
+- Target Android 17 (API 37) with ACCESS_LOCAL_NETWORK permission support while keeping Android 10 (API 29) minimum
+- Add Rust native zero-stat() folder scanner and header-only media prober (duration, resolution, video/audio codecs)
+- Load large folders asynchronously with a top progress bar and viewport-lazy file sizes
+- Optimize background battery usage: pause TV polling when backgrounded, acquire wake/Wi-Fi locks only while streaming, reduce SSDP wakeups, and handle Android 15+ foreground service timeouts

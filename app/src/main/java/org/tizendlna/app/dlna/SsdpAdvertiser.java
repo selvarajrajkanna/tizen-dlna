@@ -22,6 +22,7 @@ public final class SsdpAdvertiser {
     private static final String TAG = "SsdpAdvertiser";
     private static final String SSDP_ADDR = "239.255.255.250";
     private static final int SSDP_PORT = 1900;
+    private static final long ALIVE_INTERVAL_MS = 600_000L; // 10 min (well under max-age=1800s)
 
     private static final String[] ADVERTISED_NT = {
             "upnp:rootdevice",
@@ -72,7 +73,6 @@ public final class SsdpAdvertiser {
             } else {
                 s.joinGroup(group);
             }
-            s.setSoTimeout(2000);
             this.socket = s;
 
             sendNotify("ssdp:alive");
@@ -80,6 +80,13 @@ public final class SsdpAdvertiser {
 
             byte[] buf = new byte[2048];
             while (running.get()) {
+                long remaining = ALIVE_INTERVAL_MS - (System.currentTimeMillis() - lastAlive);
+                if (remaining <= 0) {
+                    sendNotify("ssdp:alive");
+                    lastAlive = System.currentTimeMillis();
+                    remaining = ALIVE_INTERVAL_MS;
+                }
+                s.setSoTimeout((int) Math.max(1000L, Math.min(remaining, ALIVE_INTERVAL_MS)));
                 try {
                     DatagramPacket pkt = new DatagramPacket(buf, buf.length);
                     s.receive(pkt);
@@ -91,12 +98,6 @@ public final class SsdpAdvertiser {
                         respondSearch(s, pkt.getAddress(), pkt.getPort());
                     }
                 } catch (SocketTimeoutException ignored) {
-                }
-
-                long now = System.currentTimeMillis();
-                if (now - lastAlive > 60_000) {
-                    sendNotify("ssdp:alive");
-                    lastAlive = now;
                 }
             }
         } catch (Exception e) {
@@ -119,7 +120,7 @@ public final class SsdpAdvertiser {
                         + "LOCATION: " + loc + "\r\n"
                         + "NT: " + nt + "\r\n"
                         + "NTS: " + nts + "\r\n"
-                        + "SERVER: Android/16 UPnP/1.0 TizenDLNA/1.0\r\n"
+                        + "SERVER: Android/17 UPnP/1.0 TizenDLNA/1.0\r\n"
                         + "USN: " + udn + "::" + nt + "\r\n\r\n";
                 byte[] b = msg.getBytes(StandardCharsets.US_ASCII);
                 s.send(new DatagramPacket(b, b.length, group, SSDP_PORT));
@@ -136,7 +137,7 @@ public final class SsdpAdvertiser {
                     + "CACHE-CONTROL: max-age=1800\r\n"
                     + "EXT:\r\n"
                     + "LOCATION: " + loc + "\r\n"
-                    + "SERVER: Android/16 UPnP/1.0 TizenDLNA/1.0\r\n"
+                    + "SERVER: Android/17 UPnP/1.0 TizenDLNA/1.0\r\n"
                     + "ST: urn:schemas-upnp-org:device:MediaServer:1\r\n"
                     + "USN: " + udn + "::urn:schemas-upnp-org:device:MediaServer:1\r\n\r\n";
             byte[] b = resp.getBytes(StandardCharsets.US_ASCII);

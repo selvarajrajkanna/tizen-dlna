@@ -18,9 +18,14 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Process;
+import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.Settings;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -31,6 +36,7 @@ import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.ProgressBar;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -40,6 +46,7 @@ import android.window.OnBackInvokedDispatcher;
 import org.tizendlna.app.dlna.SsdpDiscovery;
 import org.tizendlna.app.dlna.TizenDlnaServer;
 import org.tizendlna.app.dlna.TvController;
+import org.tizendlna.app.fs.NativeDirScanner;
 import org.tizendlna.app.model.MediaItem;
 import org.tizendlna.app.model.TvDevice;
 import org.tizendlna.app.service.DlnaServerService;
@@ -54,7 +61,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Pure Android 16 Material You native File Manager & Samsung Tizen DLNA Push Controller.
+ * Pure Android 17 Material You native File Manager & Samsung Tizen DLNA Push Controller.
  * Zero third-party libraries, zero background media scanning, Vulkan HWUI accelerated.
  */
 public final class MainActivity extends Activity {
@@ -62,6 +69,8 @@ public final class MainActivity extends Activity {
     private static final String PREFS_NAME = "tizendlna_prefs";
     private static final String KEY_LAST_DIR = "last_dir";
     private static final String KEY_LAST_TV_UDN = "last_tv_udn";
+    private static final String PERM_ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK";
+    private static final long DIR_LOAD_PUBLISH_INTERVAL_MS = 100L;
 
     private SharedPreferences prefs;
     private String preferredTvUdn;
@@ -75,6 +84,32 @@ public final class MainActivity extends Activity {
         t.setDaemon(true);
         return t;
     });
+    private final ExecutorService dirExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(() -> {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
+            r.run();
+        }, "tizendlna-dir");
+        t.setDaemon(true);
+        return t;
+    });
+    private final ExecutorService statExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(() -> {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
+            r.run();
+        }, "tizendlna-stat");
+        t.setDaemon(true);
+        return t;
+    });
+    private boolean visibleSizeRefreshScheduled;
+    private final Runnable visibleSizeRefreshRunnable = new Runnable() {
+        @Override
+        public void run() {
+            visibleSizeRefreshScheduled = false;
+            if (!isDestroyed() && !isFinishing() && fileAdapter != null) {
+                fileAdapter.notifyDataSetChanged();
+            }
+        }
+    };
 
     private DlnaServerService serverService;
     private boolean serviceBound;
@@ -90,6 +125,7 @@ public final class MainActivity extends Activity {
 
     private MediaItem currentItem;
     private MediaItem pendingSharedItem;
+    private boolean activityStarted;
     private boolean isPlaying;
     private boolean userSeeking;
     private long currentDurationMs;
@@ -103,6 +139,7 @@ public final class MainActivity extends Activity {
     private LinearLayout permissionBanner;
     private ImageButton btnUpDir;
     private TextView tvCurrentPath;
+    private ProgressBar folderProgress;
     private TextView tvEmpty;
     private ListView fileList;
     private LinearLayout nowPlayingBar;
@@ -119,13 +156,13 @@ public final class MainActivity extends Activity {
         public void run() {
             final TvDevice tv = selectedTv;
             final MediaItem item = currentItem;
-            if (tv == null || item == null) return;
+            if (!activityStarted || tv == null || item == null) return;
 
             bgExecutor.execute(() -> {
                 try {
                     TvController.PlaybackStatus st = TvController.pollStatus(tv);
                     mainHandler.post(() -> {
-                        if (currentItem == null) return;
+                        if (!activityStarted || currentItem == null) return;
                         boolean wasPlaying = isPlaying;
                         isPlaying = "PLAYING".equals(st.transportState) || "TRANSITIONING".equals(st.transportState);
                         btnPlayPause.setText(isPlaying ? "Pause" : "Play");
@@ -144,7 +181,9 @@ public final class MainActivity extends Activity {
                 } catch (Exception ignored) {
                 }
             });
-            mainHandler.postDelayed(this, 1000);
+            if (activityStarted) {
+                mainHandler.postDelayed(this, 1000);
+            }
         }
     };
 
@@ -188,7 +227,7 @@ public final class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
-        // Edge-to-edge system bar inset padding (Android 10-16)
+        // Edge-to-edge system bar inset padding (Android 10-17)
         View root = findViewById(R.id.root_container);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -221,6 +260,7 @@ public final class MainActivity extends Activity {
         permissionBanner = findViewById(R.id.permission_banner);
         btnUpDir = findViewById(R.id.btn_up_dir);
         tvCurrentPath = findViewById(R.id.tv_current_path);
+        folderProgress = findViewById(R.id.folder_progress);
         tvEmpty = findViewById(R.id.tv_empty);
         fileList = findViewById(R.id.file_list);
         nowPlayingBar = findViewById(R.id.now_playing_bar);
@@ -278,7 +318,7 @@ public final class MainActivity extends Activity {
             }
         });
 
-        // Predictive back navigation on Android 13-16 (onBackPressed handles Android 10-12)
+        // Predictive back navigation on Android 13-17 (onBackPressed handles Android 10-12)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             OnBackInvokedCallback cb = () -> {
                 if (!navigateUp()) {
@@ -290,13 +330,23 @@ public final class MainActivity extends Activity {
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
         }
 
+        requestRuntimePermissions();
+        handleIncomingIntent(getIntent());
+        if (hasLocalNetworkAccess()) {
+            startAndBindDlnaService();
+            scanTvs();
+        } else {
+            tvServerStatus.setText("Allow Local Network permission to start server");
+            btnToggleServer.setText("Start Server");
+            tvSelectedTv.setText("Allow Local Network permission to find TVs");
+        }
+    }
+
+    private void startAndBindDlnaService() {
+        if (serviceBound) return;
         Intent svc = new Intent(this, DlnaServerService.class);
         startForegroundService(svc);
         bindService(svc, serviceConnection, Context.BIND_AUTO_CREATE);
-
-        requestNotificationPermission();
-        handleIncomingIntent(getIntent());
-        scanTvs();
     }
 
     @Override
@@ -315,12 +365,36 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        activityStarted = true;
+        if (selectedTv != null && currentItem != null) {
+            mainHandler.removeCallbacks(statusPoller);
+            mainHandler.post(statusPoller);
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        activityStarted = false;
+        mainHandler.removeCallbacks(statusPoller);
+        super.onStop();
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         updatePermissionBanner();
-        openDirectory(currentDir != null ? currentDir : storageRoot);
-        if (serverService != null && serverService.isServerRunning()) {
-            serverService.refreshHostIp();
+        openDirectory(currentDir != null ? currentDir : storageRoot, entries.isEmpty());
+        if (hasLocalNetworkAccess()) {
+            if (!serviceBound) {
+                startAndBindDlnaService();
+            } else if (serverService != null && serverService.isServerRunning()) {
+                serverService.refreshHostIp();
+            }
+            if (discoveredTvs.isEmpty()) {
+                scanTvs();
+            }
         }
         updateServerUi();
     }
@@ -336,6 +410,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         mainHandler.removeCallbacks(statusPoller);
+        mainHandler.removeCallbacks(visibleSizeRefreshRunnable);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backCallback instanceof OnBackInvokedCallback) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback((OnBackInvokedCallback) backCallback);
         }
@@ -344,15 +419,21 @@ public final class MainActivity extends Activity {
             unbindService(serviceConnection);
             serviceBound = false;
         }
+        statExecutor.shutdownNow();
+        dirExecutor.shutdownNow();
         bgExecutor.shutdownNow();
         super.onDestroy();
     }
 
-    private void requestNotificationPermission() {
+    private void requestRuntimePermissions() {
         List<String> needed = new ArrayList<>();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             needed.add(Manifest.permission.POST_NOTIFICATIONS);
+        }
+        if (Build.VERSION.SDK_INT >= 37
+                && checkSelfPermission(PERM_ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(PERM_ACCESS_LOCAL_NETWORK);
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R
                 && checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
@@ -361,6 +442,18 @@ public final class MainActivity extends Activity {
         if (!needed.isEmpty()) {
             requestPermissions(needed.toArray(new String[0]), REQ_PERMISSIONS);
         }
+    }
+
+    private boolean hasLocalNetworkAccess() {
+        return Build.VERSION.SDK_INT < 37
+                || checkSelfPermission(PERM_ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean ensureLocalNetworkAccess() {
+        if (hasLocalNetworkAccess()) return true;
+        requestPermissions(new String[]{PERM_ACCESS_LOCAL_NETWORK}, REQ_PERMISSIONS);
+        Toast.makeText(this, "Local Network permission is required to connect to your TV", Toast.LENGTH_SHORT).show();
+        return false;
     }
 
     private boolean hasStorageAccess() {
@@ -393,7 +486,20 @@ public final class MainActivity extends Activity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_PERMISSIONS) {
             updatePermissionBanner();
-            openDirectory(currentDir != null ? currentDir : storageRoot);
+            openDirectory(currentDir != null ? currentDir : storageRoot, entries.isEmpty());
+            if (hasLocalNetworkAccess()) {
+                if (!serviceBound) {
+                    startAndBindDlnaService();
+                } else if (serverService != null && serverService.isServerRunning()) {
+                    serverService.refreshHostIp();
+                }
+                if (discoveredTvs.isEmpty()) {
+                    scanTvs();
+                }
+            } else {
+                tvSelectedTv.setText("Local Network permission denied — tap Scan TV");
+                updateServerUi();
+            }
         }
     }
 
@@ -402,6 +508,9 @@ public final class MainActivity extends Activity {
             TizenDlnaServer s = serverService.getServer();
             tvServerStatus.setText("Running  •  " + s.getHostIp() + ":" + s.getPort());
             btnToggleServer.setText("Stop Server");
+        } else if (!hasLocalNetworkAccess()) {
+            tvServerStatus.setText("Allow Local Network permission to start server");
+            btnToggleServer.setText("Start Server");
         } else {
             tvServerStatus.setText("Server stopped");
             btnToggleServer.setText("Start Server");
@@ -410,9 +519,8 @@ public final class MainActivity extends Activity {
 
     private void toggleServer() {
         if (serverService == null) {
-            Intent svc = new Intent(this, DlnaServerService.class);
-            startForegroundService(svc);
-            bindService(svc, serviceConnection, Context.BIND_AUTO_CREATE);
+            if (!ensureLocalNetworkAccess()) return;
+            startAndBindDlnaService();
             return;
         }
         if (serverService.isServerRunning()) {
@@ -420,6 +528,7 @@ public final class MainActivity extends Activity {
             serverService.stopServer();
             Toast.makeText(this, "DLNA server stopped", Toast.LENGTH_SHORT).show();
         } else {
+            if (!ensureLocalNetworkAccess()) return;
             Intent svc = new Intent(this, DlnaServerService.class);
             startForegroundService(svc);
             serverService.startServer();
@@ -466,6 +575,10 @@ public final class MainActivity extends Activity {
     }
 
     private void openDirectory(File dir) {
+        openDirectory(dir, true);
+    }
+
+    private void openDirectory(File dir, boolean resetScroll) {
         if (dir == null || !dir.isDirectory()) return;
         currentDir = dir;
         if (prefs != null) {
@@ -487,43 +600,192 @@ public final class MainActivity extends Activity {
 
         final int gen = dirLoadGen.incrementAndGet();
         final boolean hasAccess = hasStorageAccess();
-        bgExecutor.execute(() -> {
-            File[] raw = dir.listFiles();
+
+        folderProgress.setIndeterminate(true);
+        folderProgress.setVisibility(View.VISIBLE);
+        tvEmpty.setVisibility(View.GONE);
+        if (resetScroll) {
+            entries.clear();
+            fileAdapter.notifyDataSetChanged();
+        }
+
+        dirExecutor.execute(() -> {
+            if (gen != dirLoadGen.get()) return;
+
             List<FileEntry> dirs = new ArrayList<>();
             List<FileEntry> playable = new ArrayList<>();
             List<FileEntry> others = new ArrayList<>();
+            List<String> ambiguous = new ArrayList<>();
+            boolean hadPresortedOthers = false;
 
-            if (raw != null) {
-                for (File f : raw) {
-                    if (f.getName().startsWith(".")) continue;
-                    if (f.isDirectory()) {
-                        dirs.add(new FileEntry(f, true, null));
-                    } else if (f.isFile()) {
-                        if (MediaItem.isPlayableMedia(f)) {
-                            playable.add(new FileEntry(f, false, MediaItem.fromFile(f, raw)));
+            // Fast path: Rust POSIX opendir/readdir + d_type (zero stat() syscalls for dirs & regular files).
+            List<NativeDirScanner.DirEntry> nativeEntries = NativeDirScanner.list(dir);
+            if (gen != dirLoadGen.get()) return;
+
+            if (nativeEntries != null) {
+                if (nativeEntries.isEmpty()) {
+                    postEmptyDirectory(gen, hasAccess);
+                    return;
+                }
+                nativeEntries.sort(Comparator.comparing(e -> e.name.toLowerCase(Locale.ROOT)));
+                if (gen != dirLoadGen.get()) return;
+
+                List<String> subNames = new ArrayList<>();
+                for (NativeDirScanner.DirEntry e : nativeEntries) {
+                    if (e.kind != NativeDirScanner.KIND_DIR && MediaItem.isSubtitleFile(e.name)) {
+                        subNames.add(e.name);
+                    }
+                }
+                MediaItem.SubtitleIndex subtitleIndex = MediaItem.SubtitleIndex.buildFromNames(dir, subNames);
+
+                for (NativeDirScanner.DirEntry e : nativeEntries) {
+                    if (e.kind == NativeDirScanner.KIND_DIR) {
+                        dirs.add(new FileEntry(new File(dir, e.name), true, null, 0L));
+                    } else if (e.kind == NativeDirScanner.KIND_FILE) {
+                        if (MediaItem.isPlayableMediaName(e.name)) {
+                            MediaItem item = MediaItem.fromName(dir, e.name, subtitleIndex);
+                            playable.add(new FileEntry(item.videoFile, false, item, MediaItem.SIZE_UNKNOWN));
                         } else {
-                            others.add(new FileEntry(f, false, null));
+                            others.add(new FileEntry(new File(dir, e.name), false, null, MediaItem.SIZE_UNKNOWN));
+                        }
+                    } else {
+                        // DT_UNKNOWN or symlink — resolve with single-syscall Os.stat() below
+                        ambiguous.add(e.name);
+                    }
+                }
+                hadPresortedOthers = !others.isEmpty();
+            } else {
+                // Fallback path: Java dir.list() + single-syscall Os.stat() for ambiguous entries.
+                String[] rawNames = dir.list();
+                if (gen != dirLoadGen.get()) return;
+
+                if (rawNames == null || rawNames.length == 0) {
+                    postEmptyDirectory(gen, hasAccess);
+                    return;
+                }
+
+                List<String> visibleNames = new ArrayList<>(rawNames.length);
+                List<String> subNames = new ArrayList<>();
+                for (String name : rawNames) {
+                    if (name == null || name.isEmpty() || name.startsWith(".")) continue;
+                    visibleNames.add(name);
+                    if (MediaItem.isSubtitleFile(name)) {
+                        subNames.add(name);
+                    }
+                }
+                if (gen != dirLoadGen.get()) return;
+
+                if (visibleNames.isEmpty()) {
+                    postEmptyDirectory(gen, hasAccess);
+                    return;
+                }
+
+                visibleNames.sort(Comparator.comparing(s -> s.toLowerCase(Locale.ROOT)));
+                if (gen != dirLoadGen.get()) return;
+
+                MediaItem.SubtitleIndex subtitleIndex = MediaItem.SubtitleIndex.buildFromNames(dir, subNames);
+
+                for (String name : visibleNames) {
+                    if (MediaItem.isPlayableMediaName(name)) {
+                        MediaItem item = MediaItem.fromName(dir, name, subtitleIndex);
+                        playable.add(new FileEntry(item.videoFile, false, item, MediaItem.SIZE_UNKNOWN));
+                    } else if (MediaItem.isSubtitleFile(name)) {
+                        others.add(new FileEntry(new File(dir, name), false, null, MediaItem.SIZE_UNKNOWN));
+                    } else {
+                        ambiguous.add(name);
+                    }
+                }
+                hadPresortedOthers = !subNames.isEmpty();
+            }
+            if (gen != dirLoadGen.get()) return;
+
+            boolean publishedAny = false;
+            final int ambiguousTotal = ambiguous.size();
+
+            if (ambiguousTotal > 0) {
+                if (!dirs.isEmpty() || !playable.isEmpty()) {
+                    List<FileEntry> initialSnapshot = combineEntries(dirs, playable, others);
+                    publishedAny = true;
+                    mainHandler.post(() -> {
+                        if (gen != dirLoadGen.get() || isDestroyed() || isFinishing()) return;
+                        folderProgress.setIndeterminate(false);
+                        folderProgress.setMax(ambiguousTotal);
+                        folderProgress.setProgress(0);
+                        entries.clear();
+                        entries.addAll(initialSnapshot);
+                        fileAdapter.notifyDataSetChanged();
+                        if (resetScroll) {
+                            fileList.setSelection(0);
+                        }
+                    });
+                } else {
+                    mainHandler.post(() -> {
+                        if (gen != dirLoadGen.get() || isDestroyed() || isFinishing()) return;
+                        folderProgress.setIndeterminate(false);
+                        folderProgress.setMax(ambiguousTotal);
+                        folderProgress.setProgress(0);
+                    });
+                }
+
+                long lastPublishMs = SystemClock.uptimeMillis();
+                for (int i = 0; i < ambiguousTotal; i++) {
+                    if ((i & 15) == 0 && gen != dirLoadGen.get()) return;
+                    File f = new File(dir, ambiguous.get(i));
+                    try {
+                        StructStat st = Os.stat(f.getAbsolutePath());
+                        if (OsConstants.S_ISDIR(st.st_mode)) {
+                            dirs.add(new FileEntry(f, true, null, 0L));
+                        } else if (OsConstants.S_ISREG(st.st_mode)) {
+                            others.add(new FileEntry(f, false, null, st.st_size));
+                        }
+                    } catch (ErrnoException ignored) {
+                        // File disappeared or unreadable — skip
+                    }
+
+                    int processed = i + 1;
+                    if (processed < ambiguousTotal && (processed & 31) == 0) {
+                        long now = SystemClock.uptimeMillis();
+                        if (now - lastPublishMs >= DIR_LOAD_PUBLISH_INTERVAL_MS) {
+                            lastPublishMs = now;
+                            List<FileEntry> snapshot = combineEntries(dirs, playable, others);
+                            final boolean firstBatch = !publishedAny;
+                            publishedAny = true;
+                            mainHandler.post(() -> {
+                                if (gen != dirLoadGen.get() || isDestroyed() || isFinishing()) return;
+                                folderProgress.setProgress(processed);
+                                entries.clear();
+                                entries.addAll(snapshot);
+                                fileAdapter.notifyDataSetChanged();
+                                if (firstBatch && resetScroll) {
+                                    fileList.setSelection(0);
+                                }
+                            });
                         }
                     }
                 }
             }
 
-            Comparator<FileEntry> byName = Comparator.comparing(e -> e.file.getName().toLowerCase(Locale.ROOT));
-            dirs.sort(byName);
-            playable.sort(byName);
-            others.sort(byName);
-
-            List<FileEntry> combined = new ArrayList<>(dirs.size() + playable.size() + others.size());
-            combined.addAll(dirs);
-            combined.addAll(playable);
-            combined.addAll(others);
+            if (gen != dirLoadGen.get()) return;
+            if (ambiguousTotal > 0) {
+                if (nativeEntries != null && !dirs.isEmpty()) {
+                    dirs.sort(Comparator.comparing(e -> e.file.getName().toLowerCase(Locale.ROOT)));
+                }
+                if (hadPresortedOthers) {
+                    others.sort(Comparator.comparing(e -> e.file.getName().toLowerCase(Locale.ROOT)));
+                }
+            }
+            List<FileEntry> combined = combineEntries(dirs, playable, others);
+            final boolean needResetScroll = resetScroll && !publishedAny;
 
             mainHandler.post(() -> {
                 if (gen != dirLoadGen.get() || isDestroyed() || isFinishing()) return;
                 entries.clear();
                 entries.addAll(combined);
                 fileAdapter.notifyDataSetChanged();
-                fileList.setSelection(0);
+                if (needResetScroll) {
+                    fileList.setSelection(0);
+                }
+                folderProgress.setVisibility(View.GONE);
 
                 if (entries.isEmpty()) {
                     tvEmpty.setText(hasAccess
@@ -539,6 +801,29 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void postEmptyDirectory(int gen, boolean hasAccess) {
+        mainHandler.post(() -> {
+            if (gen != dirLoadGen.get() || isDestroyed() || isFinishing()) return;
+            entries.clear();
+            fileAdapter.notifyDataSetChanged();
+            folderProgress.setVisibility(View.GONE);
+            tvEmpty.setText(hasAccess
+                    ? "This folder is empty."
+                    : "Grant storage access above to browse folders.");
+            tvEmpty.setVisibility(View.VISIBLE);
+            syncCurrentFolderToDms();
+        });
+    }
+
+    private static List<FileEntry> combineEntries(
+            List<FileEntry> dirs, List<FileEntry> playable, List<FileEntry> others) {
+        List<FileEntry> combined = new ArrayList<>(dirs.size() + playable.size() + others.size());
+        combined.addAll(dirs);
+        combined.addAll(playable);
+        combined.addAll(others);
+        return combined;
+    }
+
     private void syncCurrentFolderToDms() {
         if (serverService == null || !serverService.isServerRunning()) return;
         List<MediaItem> folderMedia = new ArrayList<>();
@@ -549,6 +834,7 @@ public final class MainActivity extends Activity {
     }
 
     private void scanTvs() {
+        if (!ensureLocalNetworkAccess()) return;
         tvSelectedTv.setText("Scanning Wi-Fi for Samsung TVs...");
         bgExecutor.execute(() -> {
             List<TvDevice> tvs = SsdpDiscovery.discover(getApplicationContext(), 2200);
@@ -703,7 +989,9 @@ public final class MainActivity extends Activity {
         nowPlayingBar.setVisibility(View.VISIBLE);
         tvNowTitle.setText(item.title);
         if (item.isAudio) {
-            tvNowSub.setText("Audio  •  " + MediaItem.formatHumanSize(item.sizeBytes));
+            tvNowSub.setText(item.sizeBytes >= 0
+                    ? "Audio  •  " + MediaItem.formatHumanSize(item.sizeBytes)
+                    : "Audio");
         } else if (item.hasSubtitle()) {
             tvNowSub.setText("SUB: " + item.subtitleFile.getName());
         } else {
@@ -713,20 +1001,48 @@ public final class MainActivity extends Activity {
 
         bgExecutor.execute(() -> {
             try {
-                TvController.pushAndPlay(tv, item, server);
+                // Always stat live from disk before casting (never relies on cached size/subtitle).
+                MediaItem fresh = item.withFreshMetadata();
+                if (fresh == null) {
+                    boolean isDir = item.videoFile.isDirectory();
+                    mainHandler.post(() -> {
+                        nowPlayingBar.setVisibility(View.GONE);
+                        if (isDir) {
+                            openDirectory(item.videoFile);
+                        } else {
+                            Toast.makeText(this, "File is no longer available", Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                    return;
+                }
+                TvController.pushAndPlay(tv, fresh, server);
                 int vol = TvController.getVolume(tv);
                 mainHandler.post(() -> {
-                    currentItem = item;
-                    currentDurationMs = item.durationMs;
+                    currentItem = fresh;
+                    currentDurationMs = fresh.durationMs;
                     currentPositionMs = 0;
                     isPlaying = true;
                     currentVolume = vol;
                     btnPlayPause.setText("Pause");
+                    if (currentDurationMs > 0) {
+                        seekBar.setMax((int) (currentDurationMs / 1000L));
+                        seekBar.setProgress(0);
+                        tvTime.setText("0:00 / " + MediaItem.formatHumanDuration(currentDurationMs));
+                    }
+                    if (fresh.isAudio) {
+                        tvNowSub.setText("Audio  •  " + MediaItem.formatHumanSize(fresh.sizeBytes));
+                    } else if (fresh.hasSubtitle()) {
+                        tvNowSub.setText("SUB: " + fresh.subtitleFile.getName());
+                    } else {
+                        tvNowSub.setText("No matching subtitle in folder");
+                    }
                     if (serverService != null) {
-                        serverService.updateCastingState(item.title, true, item.hasSubtitle());
+                        serverService.updateCastingState(fresh.title, true, fresh.hasSubtitle());
                     }
                     mainHandler.removeCallbacks(statusPoller);
-                    mainHandler.postDelayed(statusPoller, 1000);
+                    if (activityStarted) {
+                        mainHandler.postDelayed(statusPoller, 1000);
+                    }
                 });
             } catch (Exception e) {
                 mainHandler.post(() -> {
@@ -809,15 +1125,93 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void requestLazyStat(FileEntry entry) {
+        final int gen = dirLoadGen.get();
+        entry.statRequested = true;
+        statExecutor.execute(() -> {
+            if (gen != dirLoadGen.get()) return;
+            if (entry.mediaItem != null) {
+                NativeDirScanner.MediaProbe probe = NativeDirScanner.probeMedia(entry.file);
+                if (probe != null) {
+                    entry.probe = probe;
+                    entry.sizeBytes = probe.sizeBytes;
+                    if (gen == dirLoadGen.get()) {
+                        mainHandler.post(this::scheduleVisibleSizeRefresh);
+                    }
+                    return;
+                }
+            }
+            try {
+                StructStat st = Os.stat(entry.file.getAbsolutePath());
+                if (OsConstants.S_ISDIR(st.st_mode)) {
+                    entry.isDirectory = true;
+                    entry.sizeBytes = 0L;
+                } else {
+                    entry.sizeBytes = st.st_size;
+                }
+            } catch (ErrnoException e) {
+                entry.sizeBytes = 0L;
+            }
+            if (gen == dirLoadGen.get()) {
+                mainHandler.post(this::scheduleVisibleSizeRefresh);
+            }
+        });
+    }
+
+    private void scheduleVisibleSizeRefresh() {
+        if (!visibleSizeRefreshScheduled) {
+            visibleSizeRefreshScheduled = true;
+            mainHandler.postDelayed(visibleSizeRefreshRunnable, 50L);
+        }
+    }
+
+    private static String formatMediaMeta(boolean isAudio, long sizeBytes, NativeDirScanner.MediaProbe probe) {
+        StringBuilder sb = new StringBuilder(64);
+        if (probe != null && probe.durationMs > 0) {
+            sb.append(MediaItem.formatHumanDuration(probe.durationMs));
+        }
+        if (isAudio) {
+            String codec = (probe != null && !probe.audioCodec.isEmpty()) ? probe.audioCodec : "Audio";
+            if (sb.length() > 0) sb.append("  •  ");
+            sb.append(codec);
+        } else {
+            String res = (probe != null) ? probe.resolutionLabel() : "";
+            String vc = (probe != null) ? probe.videoCodec : "";
+            String ac = (probe != null) ? probe.audioCodec : "";
+            if (!res.isEmpty() || !vc.isEmpty()) {
+                if (sb.length() > 0) sb.append("  •  ");
+                if (!res.isEmpty()) {
+                    sb.append(res);
+                    if (!vc.isEmpty()) sb.append(' ');
+                }
+                if (!vc.isEmpty()) sb.append(vc);
+            } else if (sb.length() == 0) {
+                sb.append("Video");
+            }
+            if (!ac.isEmpty()) {
+                sb.append("  •  ").append(ac);
+            }
+        }
+        if (sizeBytes >= 0) {
+            if (sb.length() > 0) sb.append("  •  ");
+            sb.append(MediaItem.formatHumanSize(sizeBytes));
+        }
+        return sb.toString();
+    }
+
     private static final class FileEntry {
         final File file;
-        final boolean isDirectory;
+        volatile boolean isDirectory;
         final MediaItem mediaItem; // non-null only for playable audio/video files
+        volatile long sizeBytes;
+        volatile NativeDirScanner.MediaProbe probe;
+        volatile boolean statRequested;
 
-        FileEntry(File file, boolean isDirectory, MediaItem mediaItem) {
+        FileEntry(File file, boolean isDirectory, MediaItem mediaItem, long sizeBytes) {
             this.file = file;
             this.isDirectory = isDirectory;
             this.mediaItem = mediaItem;
+            this.sizeBytes = sizeBytes;
         }
 
         boolean isSelectable() {
@@ -875,8 +1269,15 @@ public final class MainActivity extends Activity {
             } else if (entry.mediaItem != null) {
                 MediaItem item = entry.mediaItem;
                 vh.icon.setImageResource(item.isAudio ? R.drawable.ic_audio : R.drawable.ic_video);
-                String kind = item.isAudio ? "Audio" : "Video";
-                vh.meta.setText(kind + "  •  " + MediaItem.formatHumanSize(item.sizeBytes));
+                long sz = entry.sizeBytes;
+                if (sz >= 0) {
+                    vh.meta.setText(formatMediaMeta(item.isAudio, sz, entry.probe));
+                } else {
+                    vh.meta.setText(item.isAudio ? "Audio" : "Video");
+                    if (!entry.statRequested) {
+                        requestLazyStat(entry);
+                    }
+                }
                 if (item.hasSubtitle()) {
                     vh.subBadge.setVisibility(View.VISIBLE);
                     vh.subBadge.setText(item.subtitleType.toUpperCase(Locale.ROOT));
@@ -886,7 +1287,15 @@ public final class MainActivity extends Activity {
                 convertView.setAlpha(1.0f);
             } else {
                 vh.icon.setImageResource(R.drawable.ic_file);
-                vh.meta.setText(MediaItem.formatHumanSize(entry.file.length()) + "  •  Not selectable");
+                long sz = entry.sizeBytes;
+                if (sz >= 0) {
+                    vh.meta.setText(MediaItem.formatHumanSize(sz) + "  •  Not selectable");
+                } else {
+                    vh.meta.setText("Not selectable");
+                    if (!entry.statRequested) {
+                        requestLazyStat(entry);
+                    }
+                }
                 vh.subBadge.setVisibility(View.GONE);
                 convertView.setAlpha(0.42f);
             }
