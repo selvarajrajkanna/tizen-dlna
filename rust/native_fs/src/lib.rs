@@ -67,7 +67,7 @@ where
 /// Output: packed jbyteArray of non-hidden entries, each formatted as:
 ///   [kind: u8 (0=unknown/symlink, 1=dir, 2=regular file), utf8_name_bytes..., 0x00]
 /// Returns null if the directory cannot be opened.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_org_tizendlna_app_fs_NativeDirScanner_nativeListDir(
     env: *mut JNIEnv,
     _class: jclass,
@@ -145,7 +145,7 @@ pub unsafe extern "system" fn Java_org_tizendlna_app_fs_NativeDirScanner_nativeL
 /// Input: null-terminated UTF-8 root directory path as jbyteArray.
 /// Output: packed jbyteArray of entries, each formatted as:
 ///   [kind: u8 (1=dir, 2=video/subtitle file), utf8_relative_path_bytes..., 0x00]
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_org_tizendlna_app_fs_NativeDirScanner_nativeBuildTree(
     env: *mut JNIEnv,
     _class: jclass,
@@ -307,7 +307,7 @@ fn is_indexed_video_or_sub(name: &[u8]) -> bool {
 ///   [size_bytes: u64 BE][duration_ms: u64 BE][width: u32 BE][height: u32 BE]
 ///   [video_codec utf8...][0x00][audio_codec utf8...][0x00]
 /// Returns null if the file cannot be opened or is not a regular file.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_org_tizendlna_app_fs_NativeDirScanner_nativeProbeMedia(
     env: *mut JNIEnv,
     _class: jclass,
