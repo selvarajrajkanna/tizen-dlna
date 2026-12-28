@@ -7,8 +7,61 @@ use std::ptr;
 const KIND_UNKNOWN: u8 = 0;
 const KIND_DIR: u8 = 1;
 const KIND_FILE: u8 = 2;
+const GETDENTS_BUF_SIZE: usize = 131_072; // 128 KB buffer to minimize kernel/FUSE getdents64 round-trips
 
-/// Zero-stat() directory listing via POSIX opendir()/readdir() + dirent.d_type.
+/// Iterates directory entries using Linux's raw SYS_getdents64 syscall with a caller-owned
+/// 128 KB buffer (reusable across folders with zero per-directory heap allocations).
+/// Returns false if the directory could not be opened.
+unsafe fn for_each_dirent<F>(c_path: *const libc::c_char, buf: &mut [u8], mut on_entry: F) -> bool
+where
+    F: FnMut(u8, &[u8]) -> bool,
+{
+    let fd = libc::open(c_path, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC);
+    if fd < 0 {
+        return false;
+    }
+
+    'outer: loop {
+        let nread = libc::syscall(
+            libc::SYS_getdents64,
+            fd as libc::c_int,
+            buf.as_mut_ptr() as *mut libc::c_void,
+            buf.len() as libc::size_t,
+        );
+        if nread <= 0 {
+            break;
+        }
+        let nread = nread as usize;
+        let mut pos = 0usize;
+        // struct linux_dirent64: d_ino(8) + d_off(8) + d_reclen(2) + d_type(1) + d_name[]
+        while pos + 19 <= nread {
+            let reclen = u16::from_ne_bytes([buf[pos + 16], buf[pos + 17]]) as usize;
+            if reclen < 19 || pos + reclen > nread {
+                break;
+            }
+            let d_type = buf[pos + 18];
+            let name_area = &buf[pos + 19..pos + reclen];
+            let name_len = name_area
+                .iter()
+                .position(|&b| b == 0)
+                .unwrap_or(name_area.len());
+            let name = &name_area[..name_len];
+            pos += reclen;
+
+            if name.is_empty() || name[0] == b'.' {
+                continue;
+            }
+            if !on_entry(d_type, name) {
+                break 'outer;
+            }
+        }
+    }
+
+    libc::close(fd);
+    true
+}
+
+/// Zero-stat() directory listing via Linux SYS_getdents64 (128 KB buffer) + d_type.
 ///
 /// Input: null-terminated UTF-8 directory path as jbyteArray (avoids JNI Modified UTF-8 issues).
 /// Output: packed jbyteArray of non-hidden entries, each formatted as:
@@ -51,40 +104,24 @@ pub unsafe extern "system" fn Java_org_tizendlna_app_fs_NativeDirScanner_nativeL
         return ptr::null_mut();
     }
 
-    let dir = libc::opendir(raw_path as *const libc::c_char);
-    release_elems(env, path_bytes, raw_path, JNI_ABORT);
-
-    if dir.is_null() {
-        return ptr::null_mut();
-    }
-
+    let mut dent_buf = vec![0u8; GETDENTS_BUF_SIZE];
     let mut out: Vec<u8> = Vec::with_capacity(4096);
-
-    loop {
-        let entry = libc::readdir(dir);
-        if entry.is_null() {
-            break;
-        }
-
-        let name_cstr = CStr::from_ptr((*entry).d_name.as_ptr());
-        let name = name_cstr.to_bytes();
-        // Skip ".", "..", and hidden dotfiles in native code
-        if name.is_empty() || name[0] == b'.' {
-            continue;
-        }
-
-        let kind = match (*entry).d_type {
+    let opened = for_each_dirent(raw_path as *const libc::c_char, &mut dent_buf, |d_type, name| {
+        let kind = match d_type {
             libc::DT_DIR => KIND_DIR,
             libc::DT_REG => KIND_FILE,
             _ => KIND_UNKNOWN,
         };
-
         out.push(kind);
         out.extend_from_slice(name);
         out.push(0u8);
-    }
+        true
+    });
+    release_elems(env, path_bytes, raw_path, JNI_ABORT);
 
-    libc::closedir(dir);
+    if !opened {
+        return ptr::null_mut();
+    }
 
     let len = out.len();
     if len > i32::MAX as usize {
@@ -101,7 +138,7 @@ pub unsafe extern "system" fn Java_org_tizendlna_app_fs_NativeDirScanner_nativeL
     result
 }
 
-/// Recursive zero-stat() directory tree walk via POSIX opendir()/readdir() + dirent.d_type.
+/// Recursive zero-stat() directory tree walk via Linux SYS_getdents64 (reused 128 KB buffer) + d_type.
 /// Includes only folders, video files, and subtitle files (for video badge matching),
 /// skipping dotfiles, Android/data & Android/obb, and all other unsupported files in native code.
 ///
@@ -150,6 +187,7 @@ pub unsafe extern "system" fn Java_org_tizendlna_app_fs_NativeDirScanner_nativeB
         return ptr::null_mut();
     }
 
+    let mut dent_buf = vec![0u8; GETDENTS_BUF_SIZE];
     let mut out: Vec<u8> = Vec::with_capacity(65_536);
     // Iterative DFS stack of (full_path_without_nul, rel_path)
     let mut stack: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(128);
@@ -167,36 +205,19 @@ pub unsafe extern "system" fn Java_org_tizendlna_app_fs_NativeDirScanner_nativeB
         c_path_buf.extend_from_slice(&dir_full);
         c_path_buf.push(0u8);
 
-        let dir = libc::opendir(c_path_buf.as_ptr() as *const libc::c_char);
-        if dir.is_null() {
-            continue;
-        }
-
-        loop {
-            let entry = libc::readdir(dir);
-            if entry.is_null() {
-                break;
-            }
-            let name = CStr::from_ptr((*entry).d_name.as_ptr()).to_bytes();
-            if name.is_empty() || name[0] == b'.' {
-                continue;
-            }
-
-            let d_type = (*entry).d_type;
+        for_each_dirent(c_path_buf.as_ptr() as *const libc::c_char, &mut dent_buf, |d_type, name| {
             if d_type != libc::DT_DIR && d_type != libc::DT_REG {
-                continue;
+                return true;
             }
-
             if d_type == libc::DT_REG && !is_indexed_video_or_sub(name) {
-                continue;
+                return true;
             }
-
             // Skip Android/data and Android/obb (restricted app-private trees with huge file counts)
             if d_type == libc::DT_DIR
                 && dir_rel.as_slice() == b"Android"
                 && (name == b"data" || name == b"obb")
             {
-                continue;
+                return true;
             }
 
             let mut child_rel = Vec::with_capacity(dir_rel.len() + 1 + name.len());
@@ -211,9 +232,6 @@ pub unsafe extern "system" fn Java_org_tizendlna_app_fs_NativeDirScanner_nativeB
             out.extend_from_slice(&child_rel);
             out.push(0u8);
             entry_count += 1;
-            if entry_count >= MAX_ENTRIES {
-                break;
-            }
 
             if d_type == libc::DT_DIR {
                 let mut child_full = Vec::with_capacity(dir_full.len() + 1 + name.len());
@@ -224,9 +242,8 @@ pub unsafe extern "system" fn Java_org_tizendlna_app_fs_NativeDirScanner_nativeB
                 child_full.extend_from_slice(name);
                 stack.push((child_full, child_rel));
             }
-        }
-
-        libc::closedir(dir);
+            entry_count < MAX_ENTRIES
+        });
     }
 
     let len = out.len();

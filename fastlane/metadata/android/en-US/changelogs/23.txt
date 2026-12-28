@@ -1,0 +1,1 @@
+- Replace libc::readdir with raw Linux SYS_getdents64 using a reusable 128 KB buffer for faster folder listing and recursive tree indexing
