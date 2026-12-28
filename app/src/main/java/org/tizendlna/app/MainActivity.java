@@ -39,6 +39,7 @@ import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.widget.AbsListView;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.EditText;
@@ -174,6 +175,8 @@ public final class MainActivity extends Activity {
     private MediaItem currentItem;
     private MediaItem pendingSharedItem;
     private boolean activityStarted;
+    private boolean lastHadStorageAccess;
+    private boolean listFlinging;
     private boolean isPlaying;
     private boolean userSeeking;
     private long currentDurationMs;
@@ -329,6 +332,19 @@ public final class MainActivity extends Activity {
 
         fileAdapter = new FileAdapter();
         fileList.setAdapter(fileAdapter);
+        fileList.setOnScrollListener(new AbsListView.OnScrollListener() {
+            @Override
+            public void onScrollStateChanged(AbsListView view, int scrollState) {
+                boolean wasFlinging = listFlinging;
+                listFlinging = (scrollState == AbsListView.OnScrollListener.SCROLL_STATE_FLING);
+                if (wasFlinging && !listFlinging) {
+                    fileAdapter.notifyDataSetChanged();
+                }
+            }
+
+            @Override
+            public void onScroll(AbsListView view, int firstVisibleItem, int visibleItemCount, int totalItemCount) {}
+        });
         fileList.setOnItemClickListener((parent, view, position, id) -> {
             if (position < 0 || position >= entries.size()) return;
             FileEntry entry = entries.get(position);
@@ -412,6 +428,7 @@ public final class MainActivity extends Activity {
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
         }
 
+        lastHadStorageAccess = hasStorageAccess();
         requestRuntimePermissions();
         handleIncomingIntent(getIntent());
         if (hasLocalNetworkAccess()) {
@@ -467,7 +484,11 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         updatePermissionBanner();
-        openDirectory(currentDir != null ? currentDir : storageRoot, entries.isEmpty());
+        boolean hasStorage = hasStorageAccess();
+        if (allEntries.isEmpty() || hasStorage != lastHadStorageAccess) {
+            lastHadStorageAccess = hasStorage;
+            openDirectory(currentDir != null ? currentDir : storageRoot, entries.isEmpty());
+        }
         if (hasLocalNetworkAccess()) {
             if (!serviceBound) {
                 startAndBindDlnaService();
@@ -1821,7 +1842,7 @@ public final class MainActivity extends Activity {
                     vh.meta.setText(parentPrefix + formatMediaMeta(item.isAudio, sz, entry.probe));
                 } else {
                     vh.meta.setText(parentPrefix + (item.isAudio ? "Audio" : "Video"));
-                    if (!entry.statRequested) {
+                    if (!listFlinging && !entry.statRequested) {
                         requestLazyStat(entry);
                     }
                 }
@@ -1845,9 +1866,6 @@ public final class MainActivity extends Activity {
                     vh.meta.setText(parentPrefix + MediaItem.formatHumanSize(sz) + "  •  Not selectable");
                 } else {
                     vh.meta.setText(parentPrefix + "Not selectable");
-                    if (!entry.statRequested) {
-                        requestLazyStat(entry);
-                    }
                 }
                 vh.hdrBadge.setVisibility(View.GONE);
                 vh.subBadge.setVisibility(View.GONE);

@@ -1,6 +1,10 @@
 package org.tizendlna.app.dlna;
 
 import android.os.Process;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 import android.util.Log;
 
 import org.tizendlna.app.model.MediaItem;
@@ -22,6 +26,7 @@ import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -260,12 +265,68 @@ public final class TizenDlnaServer {
     private void serveVideo(SocketChannel ch, String method, String path, String rangeHeader) throws IOException {
         Long id = parseMediaId(path, "/video/");
         MediaItem item = (id != null) ? catalog.get(id) : null;
-        if (item == null || !item.videoFile.isFile()) {
+        if (item == null) {
             sendError(ch, 404, "Video Not Found");
             return;
         }
 
-        long fileLen = item.videoFile.length();
+        if ("HEAD".equals(method)) {
+            long fileLen;
+            try {
+                StructStat st = Os.stat(item.videoFile.getAbsolutePath());
+                if (!OsConstants.S_ISREG(st.st_mode)) {
+                    sendError(ch, 404, "Video Not Found");
+                    return;
+                }
+                fileLen = st.st_size;
+            } catch (ErrnoException e) {
+                sendError(ch, 404, "Video Not Found");
+                return;
+            }
+            sendVideoHeaders(ch, item, fileLen, rangeHeader);
+            return;
+        }
+
+        // Single open() + fstat(fc.size()) — avoids separate isFile() + length() stat syscalls on every Range request
+        try (FileChannel fc = FileChannel.open(item.videoFile.toPath(), StandardOpenOption.READ)) {
+            long fileLen = fc.size();
+            long[] range = sendVideoHeaders(ch, item, fileLen, rangeHeader);
+            if (range == null) return;
+            long start = range[0];
+            long contentLen = range[1];
+            if (contentLen == 0) return;
+
+            // Zero-copy sendfile64 path on Android ARM64 kernel
+            if (activeStreams.incrementAndGet() == 1) {
+                StreamActivityListener l = streamActivityListener;
+                if (l != null) l.onStreamActivityChanged(true);
+            }
+            try {
+                long pos = start;
+                long remaining = contentLen;
+                while (remaining > 0 && running.get()) {
+                    long sent = fc.transferTo(pos, Math.min(TRANSFER_CHUNK, remaining), ch);
+                    if (sent <= 0) break;
+                    pos += sent;
+                    remaining -= sent;
+                }
+            } finally {
+                if (activeStreams.decrementAndGet() == 0) {
+                    StreamActivityListener l = streamActivityListener;
+                    if (l != null) l.onStreamActivityChanged(false);
+                }
+            }
+        } catch (IOException e) {
+            // File missing or client closed connection
+            if (!item.videoFile.exists()) {
+                sendError(ch, 404, "Video Not Found");
+            } else {
+                throw e;
+            }
+        }
+    }
+
+    private long[] sendVideoHeaders(SocketChannel ch, MediaItem item, long fileLen, String rangeHeader) throws IOException {
         long start = 0;
         long end = fileLen - 1;
         boolean partial = false;
@@ -274,7 +335,7 @@ public final class TizenDlnaServer {
             long[] parsed = parseByteRange(rangeHeader, fileLen);
             if (parsed == null) {
                 sendRangeNotSatisfiable(ch, fileLen);
-                return;
+                return null;
             }
             start = parsed[0];
             end = parsed[1];
@@ -304,28 +365,7 @@ public final class TizenDlnaServer {
         hdr.append("Connection: close\r\n\r\n");
 
         writeAll(ch, hdr.toString().getBytes(StandardCharsets.US_ASCII));
-        if ("HEAD".equals(method) || contentLen == 0) return;
-
-        // Zero-copy sendfile64 path on Android ARM64 kernel
-        if (activeStreams.incrementAndGet() == 1) {
-            StreamActivityListener l = streamActivityListener;
-            if (l != null) l.onStreamActivityChanged(true);
-        }
-        try (FileChannel fc = FileChannel.open(item.videoFile.toPath(), StandardOpenOption.READ)) {
-            long pos = start;
-            long remaining = contentLen;
-            while (remaining > 0 && running.get()) {
-                long sent = fc.transferTo(pos, Math.min(TRANSFER_CHUNK, remaining), ch);
-                if (sent <= 0) break;
-                pos += sent;
-                remaining -= sent;
-            }
-        } finally {
-            if (activeStreams.decrementAndGet() == 0) {
-                StreamActivityListener l = streamActivityListener;
-                if (l != null) l.onStreamActivityChanged(false);
-            }
-        }
+        return new long[]{start, contentLen};
     }
 
     private void serveSubtitle(SocketChannel ch, String method, String path, String rangeHeader) throws IOException {
@@ -451,13 +491,21 @@ public final class TizenDlnaServer {
     private void handleCdsSoap(SocketChannel ch, String soapAction, String body) throws IOException {
         if (soapAction.contains("Browse") || body.contains("Browse")) {
             List<MediaItem> all = new ArrayList<>(catalog.values());
-            StringBuilder didl = new StringBuilder(Math.max(512, all.size() * 512));
+            all.sort(Comparator.comparing(m -> m.title.toLowerCase(Locale.ROOT)));
+
+            int total = all.size();
+            int startIdx = Math.max(0, Math.min(total, extractSoapInt(body, "StartingIndex", 0)));
+            int requested = extractSoapInt(body, "RequestedCount", 0);
+            int endIdx = (requested > 0) ? Math.min(total, startIdx + requested) : total;
+            List<MediaItem> page = all.subList(startIdx, endIdx);
+
+            StringBuilder didl = new StringBuilder(Math.max(512, page.size() * 512));
             didl.append("<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" ")
                 .append("xmlns:dc=\"http://purl.org/dc/elements/1.1/\" ")
                 .append("xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\" ")
                 .append("xmlns:dlna=\"urn:schemas-dlna-org:metadata-1-0/\" ")
                 .append("xmlns:sec=\"http://www.sec.co.kr/\">");
-            for (MediaItem item : all) {
+            for (MediaItem item : page) {
                 String vUrl = xmlEscape(videoUrl(item));
                 String title = xmlEscape(item.title);
                 String dur = MediaItem.formatDlnaDuration(item.durationMs);
@@ -471,8 +519,8 @@ public final class TizenDlnaServer {
                     + "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">"
                     + "<s:Body><u:BrowseResponse xmlns:u=\"urn:schemas-upnp-org:service:ContentDirectory:1\">"
                     + "<Result>" + xmlEscape(didl.toString()) + "</Result>"
-                    + "<NumberReturned>" + all.size() + "</NumberReturned>"
-                    + "<TotalMatches>" + all.size() + "</TotalMatches>"
+                    + "<NumberReturned>" + page.size() + "</NumberReturned>"
+                    + "<TotalMatches>" + total + "</TotalMatches>"
                     + "<UpdateID>1</UpdateID>"
                     + "</u:BrowseResponse></s:Body></s:Envelope>";
             sendSoapOk(ch, soap);
@@ -652,6 +700,22 @@ public final class TizenDlnaServer {
             return new long[]{start, end};
         } catch (NumberFormatException e) {
             return null;
+        }
+    }
+
+    private static int extractSoapInt(String xml, String tag, int fallback) {
+        if (xml == null || xml.isEmpty()) return fallback;
+        String open = "<" + tag + ">";
+        String close = "</" + tag + ">";
+        int i = xml.indexOf(open);
+        if (i < 0) return fallback;
+        int start = i + open.length();
+        int j = xml.indexOf(close, start);
+        if (j < 0) return fallback;
+        try {
+            return Integer.parseInt(xml.substring(start, j).trim());
+        } catch (NumberFormatException e) {
+            return fallback;
         }
     }
 

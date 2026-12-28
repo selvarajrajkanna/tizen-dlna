@@ -1,0 +1,1 @@
+- Reduce disk I/O further: skip redundant onResume folder scans, pause media header probing during fast scrolling, skip stat() on non-selectable files, use single-open FileChannel.size() for HTTP streaming, and paginate TV DMS Browse requests
