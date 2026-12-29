@@ -9,9 +9,9 @@
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
-    <!-- Foreground service for uninterrupted streaming while screen is off -->
+    <!-- Foreground service for uninterrupted media casting and paused session survival -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- File Manager + same-folder subtitle (.srt/.vtt/.ass/.smi) access on Android 10-17 -->
@@ -80,6 +80,6 @@
         <service
             android:name=".service.DlnaServerService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="mediaPlayback" />
     </application>
 </manifest>

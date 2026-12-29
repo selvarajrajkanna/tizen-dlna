@@ -24,14 +24,16 @@ public final class TvController {
     private static final String RENDERING_CONTROL = "urn:schemas-upnp-org:service:RenderingControl:1";
 
     public static final class PlaybackStatus {
-        public final String transportState; // PLAYING, PAUSED_PLAYBACK, STOPPED, TRANSITIONING
+        public final String transportState; // PLAYING, PAUSED_PLAYBACK, STOPPED, TRANSITIONING, NO_MEDIA_PRESENT
         public final long positionMs;
         public final long durationMs;
+        public final String trackUri;
 
-        public PlaybackStatus(String transportState, long positionMs, long durationMs) {
+        public PlaybackStatus(String transportState, long positionMs, long durationMs, String trackUri) {
             this.transportState = transportState;
             this.positionMs = positionMs;
             this.durationMs = durationMs;
+            this.trackUri = trackUri != null ? trackUri : "";
         }
     }
 
@@ -42,7 +44,7 @@ public final class TvController {
      * to the selected Samsung TV and starts playback immediately.
      */
     public static void pushAndPlay(TvDevice tv, MediaItem item, TizenDlnaServer server) throws IOException {
-        server.registerItem(item);
+        server.pinItem(item);
         String videoUrl = server.videoUrl(item);
         String didl = server.buildDidlLiteForItem(item);
 
@@ -58,6 +60,108 @@ public final class TvController {
         sendSoap(tv.avTransportControlUrl, AV_TRANSPORT, "SetAVTransportURI", setUriArgs);
 
         play(tv);
+    }
+
+    /**
+     * Pushes a media item and, when {@code resumePositionMs >= 2000}, waits for Samsung Tizen
+     * AVPlay to finish {@code TRANSITIONING} into {@code PLAYING} before seeking to the exact
+     * saved session timestamp (overriding any stale pre-session bookmark on the TV).
+     */
+    public static void pushPlayAndSeek(
+            TvDevice tv,
+            MediaItem item,
+            TizenDlnaServer server,
+            long resumePositionMs
+    ) throws IOException {
+        pushAndPlay(tv, item, server);
+        if (resumePositionMs < 2_000L) return;
+
+        long deadline = System.currentTimeMillis() + 9_000L;
+        boolean reachedPlaying = false;
+        while (System.currentTimeMillis() < deadline) {
+            sleepQuietly(280L);
+            try {
+                String state = pollTransportState(tv);
+                if ("PLAYING".equals(state)) {
+                    reachedPlaying = true;
+                    break;
+                }
+            } catch (IOException ignored) {
+            }
+        }
+        if (!reachedPlaying) return;
+
+        // Allow Samsung Tizen's initial internal resume-bookmark jump (if any) to settle first
+        sleepQuietly(380L);
+        try {
+            seek(tv, resumePositionMs);
+        } catch (IOException e) {
+            sleepQuietly(400L);
+            seek(tv, resumePositionMs);
+            return;
+        }
+
+        // Verify once in case Tizen applied its own old bookmark slightly after PLAYING started
+        sleepQuietly(550L);
+        try {
+            PlaybackStatus verify = pollStatus(tv);
+            if ("PLAYING".equals(verify.transportState)
+                    && Math.abs(verify.positionMs - resumePositionMs) > 6_000L) {
+                seek(tv, resumePositionMs);
+            }
+        } catch (IOException ignored) {
+        }
+    }
+
+    /**
+     * Resumes playback cleanly across both short pauses and multi-day/week pauses (including TV
+     * power-off, TV used with other apps, or phone/TV DHCP IP changes).
+     *
+     * @return the effective resume position in milliseconds
+     */
+    public static long resumeOrRepush(
+            TvDevice tv,
+            MediaItem item,
+            TizenDlnaServer server,
+            long savedPositionMs
+    ) throws IOException {
+        server.pinItem(item);
+        String expectedUrl = server.videoUrl(item);
+
+        PlaybackStatus st = pollStatus(tv);
+        long effectivePosMs = savedPositionMs;
+
+        boolean sameUriOnTv = st.trackUri.isEmpty() || expectedUrl.equals(st.trackUri);
+        if ("PAUSED_PLAYBACK".equals(st.transportState) && sameUriOnTv) {
+            if (st.positionMs > 0) {
+                effectivePosMs = st.positionMs;
+            }
+            try {
+                play(tv);
+                sleepQuietly(1100L);
+                PlaybackStatus verify = pollStatus(tv);
+                if ("PLAYING".equals(verify.transportState) || "TRANSITIONING".equals(verify.transportState)) {
+                    return (verify.positionMs > 0) ? verify.positionMs : effectivePosMs;
+                }
+            } catch (IOException ignored) {
+                // Fall through to full re-push + seek recovery below
+            }
+        } else if ("PLAYING".equals(st.transportState) && expectedUrl.equals(st.trackUri)) {
+            return (st.positionMs > 0) ? st.positionMs : effectivePosMs;
+        }
+
+        // TV was turned off/on, used with other apps, phone IP changed, or paused HTTP stream timed out:
+        // re-push fresh URI and seek directly to the saved session position without triggering a TV error.
+        pushPlayAndSeek(tv, item, server, effectivePosMs);
+        return effectivePosMs;
+    }
+
+    private static void sleepQuietly(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     public static void play(TvDevice tv) throws IOException {
@@ -86,17 +190,22 @@ public final class TvController {
                 "<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>" + target + "</Target>");
     }
 
-    public static PlaybackStatus pollStatus(TvDevice tv) throws IOException {
+    public static String pollTransportState(TvDevice tv) throws IOException {
         String transportXml = sendSoap(tv.avTransportControlUrl, AV_TRANSPORT, "GetTransportInfo",
                 "<InstanceID>0</InstanceID>");
         String state = extractTag(transportXml, "CurrentTransportState");
-        if (state.isEmpty()) state = "STOPPED";
+        return state.isEmpty() ? "STOPPED" : state;
+    }
+
+    public static PlaybackStatus pollStatus(TvDevice tv) throws IOException {
+        String state = pollTransportState(tv);
 
         String posXml = sendSoap(tv.avTransportControlUrl, AV_TRANSPORT, "GetPositionInfo",
                 "<InstanceID>0</InstanceID>");
         long posMs = parseHmsToMs(extractTag(posXml, "RelTime"));
         long durMs = parseHmsToMs(extractTag(posXml, "TrackDuration"));
-        return new PlaybackStatus(state, posMs, durMs);
+        String trackUri = xmlUnescape(extractTag(posXml, "TrackURI"));
+        return new PlaybackStatus(state, posMs, durMs, trackUri);
     }
 
     public static int getVolume(TvDevice tv) throws IOException {
@@ -179,6 +288,15 @@ public final class TvController {
         int j = xml.indexOf(close, i + open.length());
         if (j < 0) return "";
         return xml.substring(i + open.length(), j).trim();
+    }
+
+    private static String xmlUnescape(String s) {
+        if (s == null || s.isEmpty() || s.indexOf('&') < 0) return s != null ? s : "";
+        return s.replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&apos;", "'");
     }
 
     private static long parseHmsToMs(String hms) {

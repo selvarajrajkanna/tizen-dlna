@@ -427,6 +427,11 @@ public final class MediaItem {
         return String.format(Locale.US, "%d:%02d:%02d.%03d", hrs, mins, secs, ms);
     }
 
+    public static String formatHumanPosition(long positionMs) {
+        if (positionMs <= 0) return "0:00";
+        return formatHumanDuration(positionMs);
+    }
+
     public static String formatHumanDuration(long durationMs) {
         if (durationMs <= 0) return "";
         long totalSec = durationMs / 1000;

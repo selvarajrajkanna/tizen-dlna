@@ -56,7 +56,6 @@ import android.window.OnBackInvokedDispatcher;
 
 import org.tizendlna.app.dlna.SsdpDiscovery;
 import org.tizendlna.app.dlna.TizenDlnaServer;
-import org.tizendlna.app.dlna.TvController;
 import org.tizendlna.app.fs.NativeDirScanner;
 import org.tizendlna.app.model.MediaItem;
 import org.tizendlna.app.model.TvDevice;
@@ -181,7 +180,6 @@ public final class MainActivity extends Activity {
     private boolean userSeeking;
     private long currentDurationMs;
     private long currentPositionMs;
-    private int currentVolume = -1;
 
     // Views
     private TextView tvServerStatus;
@@ -205,65 +203,36 @@ public final class MainActivity extends Activity {
 
     private Object backCallback; // OnBackInvokedCallback on API 33+
 
-    private final Runnable statusPoller = new Runnable() {
-        @Override
-        public void run() {
-            final TvDevice tv = selectedTv;
-            final MediaItem item = currentItem;
-            if (!activityStarted || tv == null || item == null) return;
-
-            bgExecutor.execute(() -> {
-                try {
-                    TvController.PlaybackStatus st = TvController.pollStatus(tv);
-                    mainHandler.post(() -> {
-                        if (!activityStarted || currentItem == null) return;
-                        boolean wasPlaying = isPlaying;
-                        isPlaying = "PLAYING".equals(st.transportState) || "TRANSITIONING".equals(st.transportState);
-                        updatePlayPauseButton(isPlaying);
-                        if (wasPlaying != isPlaying && serverService != null) {
-                            serverService.updateCastingState(currentItem.title, isPlaying, currentItem.hasSubtitle());
-                        }
-                        if (st.durationMs > 0) currentDurationMs = st.durationMs;
-                        currentPositionMs = st.positionMs;
-                        if (!userSeeking && currentDurationMs > 0) {
-                            seekBar.setMax((int) (currentDurationMs / 1000L));
-                            seekBar.setProgress((int) (currentPositionMs / 1000L));
-                        }
-                        tvTime.setText(MediaItem.formatHumanDuration(currentPositionMs)
-                                + " / " + MediaItem.formatHumanDuration(currentDurationMs));
-                    });
-                } catch (Exception ignored) {
-                }
-            });
-            if (activityStarted) {
-                mainHandler.postDelayed(this, 1000);
-            }
-        }
-    };
-
     private final ServiceConnection serviceConnection = new ServiceConnection() {
         @Override
         public void onServiceConnected(ComponentName name, IBinder binder) {
             serverService = ((DlnaServerService.LocalBinder) binder).getService();
             serviceBound = true;
+            serverService.setUiVisible(activityStarted);
             serverService.setStateListener(new DlnaServerService.StateListener() {
                 @Override
-                public void onServerStateChanged(boolean running) {
-                    if (!running && currentItem != null) {
-                        mainHandler.removeCallbacks(statusPoller);
-                        currentItem = null;
-                        isPlaying = false;
-                        nowPlayingBar.setVisibility(View.GONE);
-                    }
-                    updateServerUi();
+                public void onSessionChanged(DlnaServerService.SessionSnapshot snapshot) {
+                    applySessionSnapshot(snapshot);
                 }
 
                 @Override
-                public void onTogglePlayPauseRequested() {
-                    togglePlayPause();
+                public void onDiscoveredTvsUpdated(List<TvDevice> tvs, TvDevice selected) {
+                    discoveredTvs.clear();
+                    discoveredTvs.addAll(tvs);
+                    selectedTv = selected;
+                    updateSelectedTvLabel();
+                }
+
+                @Override
+                public void onToastMessage(String message) {
+                    if (!isDestroyed() && !isFinishing()) {
+                        Toast.makeText(MainActivity.this, message, Toast.LENGTH_SHORT).show();
+                    }
                 }
             });
-            updateServerUi();
+            if (selectedTv != null && serverService.getSelectedTv() == null) {
+                serverService.setSelectedTv(selectedTv);
+            }
             syncCurrentFolderToDms();
             tryCastPendingSharedItem();
         }
@@ -399,8 +368,10 @@ public final class MainActivity extends Activity {
             @Override
             public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
                 if (fromUser) {
-                    tvTime.setText(MediaItem.formatHumanDuration(progress * 1000L)
-                            + " / " + MediaItem.formatHumanDuration(currentDurationMs));
+                    tvTime.setText(MediaItem.formatHumanPosition(progress * 1000L)
+                            + (currentDurationMs > 0
+                            ? " / " + MediaItem.formatHumanDuration(currentDurationMs)
+                            : ""));
                 }
             }
 
@@ -467,16 +438,18 @@ public final class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         activityStarted = true;
-        if (selectedTv != null && currentItem != null) {
-            mainHandler.removeCallbacks(statusPoller);
-            mainHandler.post(statusPoller);
+        if (serverService != null) {
+            serverService.setUiVisible(true);
+            applySessionSnapshot(serverService.getSnapshot());
         }
     }
 
     @Override
     protected void onStop() {
         activityStarted = false;
-        mainHandler.removeCallbacks(statusPoller);
+        if (serverService != null) {
+            serverService.setUiVisible(false);
+        }
         super.onStop();
     }
 
@@ -512,14 +485,16 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        mainHandler.removeCallbacks(statusPoller);
         mainHandler.removeCallbacks(visibleSizeRefreshRunnable);
         mainHandler.removeCallbacks(filterDebounceRunnable);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backCallback instanceof OnBackInvokedCallback) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback((OnBackInvokedCallback) backCallback);
         }
         if (serviceBound) {
-            if (serverService != null) serverService.setStateListener(null);
+            if (serverService != null) {
+                serverService.setUiVisible(false);
+                serverService.setStateListener(null);
+            }
             unbindService(serviceConnection);
             serviceBound = false;
         }
@@ -607,6 +582,74 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void applySessionSnapshot(DlnaServerService.SessionSnapshot snap) {
+        if (snap == null || isDestroyed() || isFinishing()) return;
+        currentItem = snap.item;
+        isPlaying = snap.playing;
+        currentPositionMs = snap.positionMs;
+        currentDurationMs = snap.durationMs;
+        if (snap.selectedTv != null) {
+            selectedTv = snap.selectedTv;
+            updateSelectedTvLabel();
+        }
+        updateServerUi();
+        if (snap.serverRunning) {
+            tryCastPendingSharedItem();
+        }
+
+        MediaItem item = snap.item;
+        if (item == null) {
+            nowPlayingBar.setVisibility(View.GONE);
+            return;
+        }
+
+        nowPlayingBar.setVisibility(View.VISIBLE);
+        tvNowTitle.setText(item.title);
+        if (item.isAudio) {
+            tvNowSub.setText(item.sizeBytes >= 0
+                    ? "Audio  •  " + MediaItem.formatHumanSize(item.sizeBytes)
+                    : "Audio");
+        } else if (item.hasSubtitle()) {
+            tvNowSub.setText("SUB: " + item.subtitleFile.getName());
+        } else {
+            tvNowSub.setText("No matching subtitle in folder");
+        }
+
+        if (snap.transitioning) {
+            btnPlayPause.setText("...");
+            btnPlayPause.setEnabled(false);
+        } else {
+            btnPlayPause.setEnabled(true);
+            updatePlayPauseButton(snap.playing);
+        }
+
+        if (!userSeeking) {
+            if (currentDurationMs > 0) {
+                int maxSec = (int) (currentDurationMs / 1000L);
+                int posSec = (int) Math.min(maxSec, Math.max(0L, currentPositionMs / 1000L));
+                seekBar.setMax(maxSec);
+                seekBar.setProgress(posSec);
+                tvTime.setText(MediaItem.formatHumanPosition(currentPositionMs)
+                        + " / " + MediaItem.formatHumanDuration(currentDurationMs));
+            } else {
+                seekBar.setMax(0);
+                seekBar.setProgress(0);
+                tvTime.setText(MediaItem.formatHumanPosition(currentPositionMs));
+            }
+        }
+    }
+
+    private void updateSelectedTvLabel() {
+        if (selectedTv != null) {
+            tvSelectedTv.setText(selectedTv.displayLabel()
+                    + (discoveredTvs.size() > 1 ? "  ▾" : ""));
+        } else if (!hasLocalNetworkAccess()) {
+            tvSelectedTv.setText("Allow Local Network permission to find TVs");
+        } else {
+            tvSelectedTv.setText("No TV found — tap Scan TV");
+        }
+    }
+
     private void updatePlayPauseButton(boolean playing) {
         if (playing) {
             btnPlayPause.setText("Pause");
@@ -646,7 +689,6 @@ public final class MainActivity extends Activity {
             return;
         }
         if (serverService.isServerRunning()) {
-            stopCasting();
             serverService.stopServer();
             Toast.makeText(this, "DLNA server stopped", Toast.LENGTH_SHORT).show();
         } else {
@@ -661,23 +703,14 @@ public final class MainActivity extends Activity {
     }
 
     private void quitApp() {
-        mainHandler.removeCallbacks(statusPoller);
-        final TvDevice tv = selectedTv;
-        if (tv != null && currentItem != null) {
-            bgExecutor.execute(() -> {
-                try {
-                    TvController.stop(tv);
-                } catch (Exception ignored) {
-                }
-            });
-        }
+        DlnaServerService.clearPersistedSession(this);
         if (serverService != null) {
-            serverService.stopServerAndService();
+            serverService.setStateListener(null);
+            serverService.quitAndClearSession();
         } else {
             stopService(new Intent(this, DlnaServerService.class));
         }
         if (serviceBound) {
-            if (serverService != null) serverService.setStateListener(null);
             unbindService(serviceConnection);
             serviceBound = false;
         }
@@ -1317,15 +1350,22 @@ public final class MainActivity extends Activity {
                 discoveredTvs.clear();
                 discoveredTvs.addAll(tvs);
                 if (discoveredTvs.isEmpty()) {
-                    selectedTv = null;
-                    tvSelectedTv.setText("No TV found — tap Scan TV");
+                    if (serverService != null && serverService.getSelectedTv() != null) {
+                        selectedTv = serverService.getSelectedTv();
+                    }
+                    updateSelectedTvLabel();
                 } else {
-                    if (selectedTv == null || !containsTv(discoveredTvs, selectedTv.udn)) {
+                    TvDevice refreshed = (selectedTv != null) ? findTvByUdn(discoveredTvs, selectedTv.udn) : null;
+                    if (refreshed != null) {
+                        selectedTv = refreshed;
+                    } else {
                         TvDevice preferred = findTvByUdn(discoveredTvs, preferredTvUdn);
                         selectedTv = (preferred != null) ? preferred : discoveredTvs.get(0);
                     }
-                    tvSelectedTv.setText(selectedTv.displayLabel()
-                            + (discoveredTvs.size() > 1 ? "  ▾" : ""));
+                    if (serverService != null) {
+                        serverService.onTvsDiscovered(discoveredTvs, preferredTvUdn);
+                    }
+                    updateSelectedTvLabel();
                     tryCastPendingSharedItem();
                 }
             });
@@ -1368,7 +1408,7 @@ public final class MainActivity extends Activity {
 
     private void tryCastPendingSharedItem() {
         if (pendingSharedItem == null) return;
-        if (selectedTv == null || serverService == null || !serverService.isServerRunning()) return;
+        if (serverService == null || !serverService.isServerRunning()) return;
         MediaItem item = pendingSharedItem;
         pendingSharedItem = null;
         castMedia(item);
@@ -1407,10 +1447,6 @@ public final class MainActivity extends Activity {
         return null;
     }
 
-    private static boolean containsTv(List<TvDevice> list, String udn) {
-        return findTvByUdn(list, udn) != null;
-    }
-
     private static TvDevice findTvByUdn(List<TvDevice> list, String udn) {
         if (udn == null) return null;
         for (TvDevice d : list) {
@@ -1437,167 +1473,70 @@ public final class MainActivity extends Activity {
                     if (prefs != null) {
                         prefs.edit().putString(KEY_LAST_TV_UDN, preferredTvUdn).apply();
                     }
-                    currentVolume = -1;
-                    tvSelectedTv.setText(selectedTv.displayLabel()
-                            + (discoveredTvs.size() > 1 ? "  ▾" : ""));
+                    if (serverService != null) {
+                        serverService.setSelectedTv(selectedTv);
+                    }
+                    updateSelectedTvLabel();
                 })
                 .setNeutralButton("Rescan", (d, w) -> scanTvs())
                 .show();
     }
 
     private void castMedia(MediaItem item) {
-        if (selectedTv == null) {
-            Toast.makeText(this, "No TV selected — tap Scan TV first", Toast.LENGTH_SHORT).show();
-            scanTvs();
+        if (!ensureLocalNetworkAccess()) return;
+        if (item != null && item.videoFile.isDirectory()) {
+            openDirectory(item.videoFile);
             return;
         }
-        if (serverService == null || !serverService.isServerRunning()) {
+        if (serverService == null) {
+            pendingSharedItem = item;
+            startAndBindDlnaService();
+            return;
+        }
+        if (!serverService.isServerRunning()) {
             Toast.makeText(this, "Start the DLNA server first", Toast.LENGTH_SHORT).show();
             return;
         }
-        serverService.refreshHostIp();
-        updateServerUi();
-
-        final TvDevice tv = selectedTv;
-        final TizenDlnaServer server = serverService.getServer();
-
-        nowPlayingBar.setVisibility(View.VISIBLE);
-        tvNowTitle.setText(item.title);
-        if (item.isAudio) {
-            tvNowSub.setText(item.sizeBytes >= 0
-                    ? "Audio  •  " + MediaItem.formatHumanSize(item.sizeBytes)
-                    : "Audio");
-        } else if (item.hasSubtitle()) {
-            tvNowSub.setText("SUB: " + item.subtitleFile.getName());
-        } else {
-            tvNowSub.setText("No matching subtitle in folder");
+        if (selectedTv != null && serverService.getSelectedTv() == null) {
+            serverService.setSelectedTv(selectedTv);
         }
-        btnPlayPause.setText("...");
-
-        bgExecutor.execute(() -> {
-            try {
-                // Always stat live from disk before casting (never relies on cached size/subtitle).
-                MediaItem fresh = item.withFreshMetadata();
-                if (fresh == null) {
-                    boolean isDir = item.videoFile.isDirectory();
-                    mainHandler.post(() -> {
-                        nowPlayingBar.setVisibility(View.GONE);
-                        if (isDir) {
-                            openDirectory(item.videoFile);
-                        } else {
-                            Toast.makeText(this, "File is no longer available", Toast.LENGTH_SHORT).show();
-                        }
-                    });
-                    return;
-                }
-                TvController.pushAndPlay(tv, fresh, server);
-                int vol = TvController.getVolume(tv);
-                mainHandler.post(() -> {
-                    currentItem = fresh;
-                    currentDurationMs = fresh.durationMs;
-                    currentPositionMs = 0;
-                    isPlaying = true;
-                    currentVolume = vol;
-                    updatePlayPauseButton(true);
-                    if (currentDurationMs > 0) {
-                        seekBar.setMax((int) (currentDurationMs / 1000L));
-                        seekBar.setProgress(0);
-                        tvTime.setText("0:00 / " + MediaItem.formatHumanDuration(currentDurationMs));
-                    }
-                    if (fresh.isAudio) {
-                        tvNowSub.setText("Audio  •  " + MediaItem.formatHumanSize(fresh.sizeBytes));
-                    } else if (fresh.hasSubtitle()) {
-                        tvNowSub.setText("SUB: " + fresh.subtitleFile.getName());
-                    } else {
-                        tvNowSub.setText("No matching subtitle in folder");
-                    }
-                    if (serverService != null) {
-                        serverService.updateCastingState(fresh.title, true, fresh.hasSubtitle());
-                    }
-                    mainHandler.removeCallbacks(statusPoller);
-                    if (activityStarted) {
-                        mainHandler.postDelayed(statusPoller, 1000);
-                    }
-                });
-            } catch (Exception e) {
-                mainHandler.post(() -> {
-                    updatePlayPauseButton(false);
-                    Toast.makeText(this, "Cast failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
-                });
-            }
-        });
+        serverService.castMedia(item);
     }
 
     private void togglePlayPause() {
-        final TvDevice tv = selectedTv;
-        if (tv == null) return;
-        final boolean pauseNow = isPlaying;
-        bgExecutor.execute(() -> {
-            try {
-                if (pauseNow) TvController.pause(tv);
-                else TvController.play(tv);
-                mainHandler.post(() -> {
-                    isPlaying = !pauseNow;
-                    updatePlayPauseButton(isPlaying);
-                    if (serverService != null && currentItem != null) {
-                        serverService.updateCastingState(currentItem.title, isPlaying, currentItem.hasSubtitle());
-                    }
-                });
-            } catch (Exception ignored) {
-            }
-        });
+        if (!ensureLocalNetworkAccess()) return;
+        if (serverService == null) {
+            startAndBindDlnaService();
+            return;
+        }
+        serverService.togglePlayPause();
     }
 
     private void stopCasting() {
-        final TvDevice tv = selectedTv;
-        mainHandler.removeCallbacks(statusPoller);
-        currentItem = null;
-        isPlaying = false;
-        nowPlayingBar.setVisibility(View.GONE);
-        if (serverService != null && serverService.isServerRunning()) {
-            serverService.updateCastingState(null, false, false);
-        }
-        if (tv != null) {
-            bgExecutor.execute(() -> {
-                try {
-                    TvController.stop(tv);
-                } catch (Exception ignored) {
-                }
-            });
+        if (serverService != null) {
+            serverService.stopCasting();
+        } else {
+            currentItem = null;
+            isPlaying = false;
+            nowPlayingBar.setVisibility(View.GONE);
         }
     }
 
     private void seekRelative(long deltaMs) {
-        seekTo(Math.max(0, currentPositionMs + deltaMs));
+        seekTo(Math.max(0L, currentPositionMs + deltaMs));
     }
 
     private void seekTo(long targetMs) {
-        final TvDevice tv = selectedTv;
-        if (tv == null) return;
-        currentPositionMs = targetMs;
-        bgExecutor.execute(() -> {
-            try {
-                TvController.seek(tv, targetMs);
-            } catch (Exception ignored) {
-            }
-        });
+        currentPositionMs = Math.max(0L, targetMs);
+        if (serverService != null) {
+            serverService.seekTo(currentPositionMs);
+        }
     }
 
     private void adjustVolume(int delta) {
-        final TvDevice tv = selectedTv;
-        if (tv == null) return;
-        bgExecutor.execute(() -> {
-            try {
-                int base = currentVolume >= 0 ? currentVolume : TvController.getVolume(tv);
-                if (base < 0) base = 15;
-                int next = Math.max(0, Math.min(100, base + delta));
-                TvController.setVolume(tv, next);
-                currentVolume = next;
-                mainHandler.post(() ->
-                        Toast.makeText(this, "TV Volume: " + next, Toast.LENGTH_SHORT).show());
-            } catch (Exception ignored) {
-            }
-        });
+        if (serverService != null) {
+            serverService.adjustVolume(delta);
+        }
     }
 
     private void requestLazyStat(FileEntry entry) {

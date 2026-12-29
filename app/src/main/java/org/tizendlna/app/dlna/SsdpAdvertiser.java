@@ -12,6 +12,7 @@ import java.net.MulticastSocket;
 import java.net.NetworkInterface;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -22,7 +23,7 @@ public final class SsdpAdvertiser {
     private static final String TAG = "SsdpAdvertiser";
     private static final String SSDP_ADDR = "239.255.255.250";
     private static final int SSDP_PORT = 1900;
-    private static final long ALIVE_INTERVAL_MS = 600_000L; // 10 min (well under max-age=1800s)
+    private static final long ALIVE_INTERVAL_MS = 180_000L; // 3 min (keeps DMS warm across pauses)
 
     private static final String[] ADVERTISED_NT = {
             "upnp:rootdevice",
@@ -48,14 +49,18 @@ public final class SsdpAdvertiser {
 
     public void stop() {
         if (!running.compareAndSet(true, false)) return;
-        sendNotify("ssdp:byebye");
         MulticastSocket s = socket;
         socket = null;
         if (s != null) {
-            try {
-                s.close();
-            } catch (Exception ignored) {
-            }
+            Thread bye = new Thread(() -> {
+                sendNotifyOnSocket(s, "ssdp:byebye");
+                try {
+                    s.close();
+                } catch (Exception ignored) {
+                }
+            }, "dlna-ssdp-bye");
+            bye.setDaemon(true);
+            bye.start();
         }
     }
 
@@ -91,11 +96,11 @@ public final class SsdpAdvertiser {
                     DatagramPacket pkt = new DatagramPacket(buf, buf.length);
                     s.receive(pkt);
                     String msg = new String(pkt.getData(), 0, pkt.getLength(), StandardCharsets.US_ASCII);
-                    if (msg.startsWith("M-SEARCH") && (msg.contains("ssdp:all")
-                            || msg.contains("upnp:rootdevice")
-                            || msg.contains("MediaServer:1")
-                            || msg.contains("ContentDirectory:1"))) {
-                        respondSearch(s, pkt.getAddress(), pkt.getPort());
+                    if (msg.startsWith("M-SEARCH")) {
+                        String st = extractSearchTarget(msg);
+                        if (st != null && isMatchingSearchTarget(st)) {
+                            respondSearch(s, pkt.getAddress(), pkt.getPort(), st);
+                        }
                     }
                 } catch (SocketTimeoutException ignored) {
                 }
@@ -106,7 +111,10 @@ public final class SsdpAdvertiser {
     }
 
     private void sendNotify(String nts) {
-        MulticastSocket s = socket;
+        sendNotifyOnSocket(socket, nts);
+    }
+
+    private void sendNotifyOnSocket(MulticastSocket s, String nts) {
         if (s == null || s.isClosed()) return;
         try {
             InetAddress group = InetAddress.getByName(SSDP_ADDR);
@@ -129,20 +137,58 @@ public final class SsdpAdvertiser {
         }
     }
 
-    private void respondSearch(MulticastSocket s, InetAddress target, int port) {
+    private boolean isMatchingSearchTarget(String st) {
+        if ("ssdp:all".equalsIgnoreCase(st)) return true;
+        if (st.equalsIgnoreCase(server.getUdn())) return true;
+        for (String nt : ADVERTISED_NT) {
+            if (nt.equalsIgnoreCase(st)) return true;
+        }
+        return false;
+    }
+
+    private static String extractSearchTarget(String msg) {
+        String[] lines = msg.split("\r\n");
+        for (String line : lines) {
+            if (line.toLowerCase(Locale.ROOT).startsWith("st:")) {
+                return line.substring(3).trim();
+            }
+        }
+        return null;
+    }
+
+    private void respondSearch(MulticastSocket s, InetAddress target, int port, String requestedSt) {
         try {
             String loc = server.deviceDescriptionUrl();
             String udn = server.getUdn();
-            String resp = "HTTP/1.1 200 OK\r\n"
-                    + "CACHE-CONTROL: max-age=1800\r\n"
-                    + "EXT:\r\n"
-                    + "LOCATION: " + loc + "\r\n"
-                    + "SERVER: Android/17 UPnP/1.0 TizenDLNA/1.0\r\n"
-                    + "ST: urn:schemas-upnp-org:device:MediaServer:1\r\n"
-                    + "USN: " + udn + "::urn:schemas-upnp-org:device:MediaServer:1\r\n\r\n";
-            byte[] b = resp.getBytes(StandardCharsets.US_ASCII);
-            s.send(new DatagramPacket(b, b.length, target, port));
+            if ("ssdp:all".equalsIgnoreCase(requestedSt)) {
+                for (String nt : ADVERTISED_NT) {
+                    sendSearchResponse(s, target, port, loc, nt, udn + "::" + nt);
+                }
+            } else if (requestedSt.equalsIgnoreCase(udn)) {
+                sendSearchResponse(s, target, port, loc, udn, udn);
+            } else {
+                sendSearchResponse(s, target, port, loc, requestedSt, udn + "::" + requestedSt);
+            }
         } catch (Exception ignored) {
         }
+    }
+
+    private static void sendSearchResponse(
+            MulticastSocket s,
+            InetAddress target,
+            int port,
+            String loc,
+            String st,
+            String usn
+    ) throws Exception {
+        String resp = "HTTP/1.1 200 OK\r\n"
+                + "CACHE-CONTROL: max-age=1800\r\n"
+                + "EXT:\r\n"
+                + "LOCATION: " + loc + "\r\n"
+                + "SERVER: Android/17 UPnP/1.0 TizenDLNA/1.0\r\n"
+                + "ST: " + st + "\r\n"
+                + "USN: " + usn + "\r\n\r\n";
+        byte[] b = resp.getBytes(StandardCharsets.US_ASCII);
+        s.send(new DatagramPacket(b, b.length, target, port));
     }
 }

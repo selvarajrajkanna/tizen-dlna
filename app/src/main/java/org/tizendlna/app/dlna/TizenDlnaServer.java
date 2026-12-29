@@ -27,9 +27,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -83,6 +84,7 @@ public final class TizenDlnaServer {
     private volatile int port = DEFAULT_PORT;
     private volatile String hostIp = "127.0.0.1";
     private volatile String friendlyName = "Phone (TizenDLNA)";
+    private volatile MediaItem pinnedItem;
 
     public void setHostIp(String ip) {
         if (ip != null && !ip.isEmpty()) {
@@ -121,18 +123,52 @@ public final class TizenDlnaServer {
     }
 
     public void updateCatalog(List<MediaItem> items) {
-        catalog.clear();
+        Set<Long> keepIds = new HashSet<>();
         if (items != null) {
             for (MediaItem item : items) {
-                catalog.put(item.id, item);
+                if (item != null) {
+                    catalog.put(item.id, item);
+                    keepIds.add(item.id);
+                }
             }
         }
+        MediaItem pinned = this.pinnedItem;
+        if (pinned != null) {
+            catalog.put(pinned.id, pinned);
+            keepIds.add(pinned.id);
+        }
+        catalog.keySet().removeIf(id -> !keepIds.contains(id));
     }
 
     public void registerItem(MediaItem item) {
+        pinItem(item);
+    }
+
+    public void pinItem(MediaItem item) {
+        this.pinnedItem = item;
         if (item != null) {
             catalog.put(item.id, item);
         }
+    }
+
+    public void clearPinnedItem() {
+        this.pinnedItem = null;
+    }
+
+    public MediaItem resolveItem(Long id) {
+        if (id == null) return null;
+        MediaItem item = catalog.get(id);
+        if (item != null) return item;
+        MediaItem pinned = this.pinnedItem;
+        if (pinned != null && pinned.id == id) {
+            catalog.put(pinned.id, pinned);
+            return pinned;
+        }
+        return null;
+    }
+
+    public boolean isOurItemUri(String trackUri, MediaItem item) {
+        return trackUri != null && item != null && trackUri.contains("/video/" + item.id + "/");
     }
 
     public String videoUrl(MediaItem item) {
@@ -202,6 +238,7 @@ public final class TizenDlnaServer {
         try (SocketChannel ch = channel) {
             ch.configureBlocking(true);
             ch.socket().setTcpNoDelay(true);
+            ch.socket().setKeepAlive(true);
             ch.socket().setSendBufferSize(SOCKET_SEND_BUF);
             ch.socket().setSoTimeout(30_000);
 
@@ -264,7 +301,7 @@ public final class TizenDlnaServer {
 
     private void serveVideo(SocketChannel ch, String method, String path, String rangeHeader) throws IOException {
         Long id = parseMediaId(path, "/video/");
-        MediaItem item = (id != null) ? catalog.get(id) : null;
+        MediaItem item = resolveItem(id);
         if (item == null) {
             sendError(ch, 404, "Video Not Found");
             return;
@@ -302,13 +339,33 @@ public final class TizenDlnaServer {
                 if (l != null) l.onStreamActivityChanged(true);
             }
             try {
+                ByteBuffer fallbackBuf = null;
                 long pos = start;
                 long remaining = contentLen;
                 while (remaining > 0 && running.get()) {
                     long sent = fc.transferTo(pos, Math.min(TRANSFER_CHUNK, remaining), ch);
-                    if (sent <= 0) break;
-                    pos += sent;
-                    remaining -= sent;
+                    if (sent > 0) {
+                        pos += sent;
+                        remaining -= sent;
+                        continue;
+                    }
+                    // transferTo can return 0 when the socket send buffer is full while paused;
+                    // fall back to blocking channel write so we never truncate a 206 stream early.
+                    if (fallbackBuf == null) {
+                        fallbackBuf = ByteBuffer.allocate(65536);
+                    }
+                    fallbackBuf.clear();
+                    if (remaining < fallbackBuf.capacity()) {
+                        fallbackBuf.limit((int) remaining);
+                    }
+                    int n = fc.read(fallbackBuf, pos);
+                    if (n <= 0) break;
+                    fallbackBuf.flip();
+                    while (fallbackBuf.hasRemaining() && running.get()) {
+                        ch.write(fallbackBuf);
+                    }
+                    pos += n;
+                    remaining -= n;
                 }
             } finally {
                 if (activeStreams.decrementAndGet() == 0) {
@@ -370,7 +427,7 @@ public final class TizenDlnaServer {
 
     private void serveSubtitle(SocketChannel ch, String method, String path, String rangeHeader) throws IOException {
         Long id = parseMediaId(path, "/sub/");
-        MediaItem item = (id != null) ? catalog.get(id) : null;
+        MediaItem item = resolveItem(id);
         if (item == null || !item.hasSubtitle()) {
             sendError(ch, 404, "Subtitle Not Found");
             return;

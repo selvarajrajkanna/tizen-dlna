@@ -1,0 +1,2 @@
+- Fix Samsung TV network disconnect error when resuming after long pauses
+- Preserve playback position across background pauses, TV power cycles, and Wi-Fi reconnects until app quit, with automatic TV re-discovery and seek recovery
